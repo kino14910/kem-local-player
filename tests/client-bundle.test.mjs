@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readdir, readFile } from 'node:fs/promises';
 import { parseSync } from 'vite';
+import manifest from '../package.json' with { type: 'json' };
 
-const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const sharedModules = new Set([
   'svelte',
   'svelte/internal/client',
@@ -13,6 +13,88 @@ const sharedModules = new Set([
 ]);
 const root = new URL(`../${manifest.kem.client.root}/`, import.meta.url);
 const entry = new URL(manifest.kem.client.entry, root);
+
+test('keeps bundled build dependencies out of offline runtime installation', () => {
+  assert.deepEqual(manifest.dependencies ?? {}, { 'better-sqlite3': '^13.2.0' });
+  assert.equal(manifest.devDependencies['music-metadata'], '^13.0.1');
+});
+
+test('declares the fade switch for the KEM settings page', async () => {
+  const key = 'local-player.fade';
+  assert.deepEqual(manifest.kem.configuration?.[key], {
+    type: 'boolean',
+    default: true,
+    title: '淡入淡出',
+    description: '切歌、暂停与继续播放时平滑过渡音量',
+  });
+
+  const code = (await Promise.all(
+    (await listClientFiles(root)).map((file) => readFile(new URL(file), 'utf8')),
+  )).join('\n');
+  assert.match(code, /local-player\.fade/);
+
+  const playerPage = await readFile(new URL('../src/PlayerMain.svelte', import.meta.url), 'utf8');
+  assert.doesNotMatch(playerPage, /playback-settings-title|fade-label|setFadeEnabled/);
+});
+
+test('reads the effective fade setting from the plugin Host snapshot', async () => {
+  const { get } = await import('svelte/store');
+  const { readFadeEnabled } = await import('../src/sdk/settings.ts');
+  const { player, setFadeEnabled, disposePlayer } = await import('../src/player-store.ts');
+  const key = 'local-player.fade';
+  const snapshot = (settings, id = 'local-player') => ({
+    bootId: 'boot-a',
+    revision: 1,
+    plugins: [{ id, settings }],
+  });
+
+  try {
+    setFadeEnabled(readFadeEnabled(snapshot({ [key]: false })));
+    assert.equal(get(player).fadeEnabled, false);
+    setFadeEnabled(readFadeEnabled(snapshot({ [key]: true })));
+    assert.equal(get(player).fadeEnabled, true);
+    setFadeEnabled(readFadeEnabled(snapshot({ [key]: 'false' })));
+    assert.equal(get(player).fadeEnabled, true);
+    setFadeEnabled(readFadeEnabled(snapshot(undefined)));
+    assert.equal(get(player).fadeEnabled, true);
+    setFadeEnabled(readFadeEnabled(null));
+    assert.equal(get(player).fadeEnabled, true);
+    setFadeEnabled(readFadeEnabled(snapshot({ [key]: false }, 'other-plugin')));
+    assert.equal(get(player).fadeEnabled, true);
+  } finally {
+    disposePlayer();
+  }
+});
+
+test('bundles segmented control styles for the offline renderer', async () => {
+  const code = (await Promise.all((await listClientFiles(root)).map((file) => readFile(new URL(file), 'utf8')))).join('\n');
+  assert.match(code, /\.view-switch\s+\[data-part=["']?control/);
+  assert.match(code, /\.view-switch\s+\[data-part=["']?indicator/);
+  assert.match(code, /\.view-switch\s+\[data-part=["']?item-text/);
+});
+
+test('keeps current track highlighting reactive in both library views', async () => {
+  const playerPage = await readFile(new URL('../src/PlayerMain.svelte', import.meta.url), 'utf8');
+  const albumsPage = await readFile(new URL('../src/AlbumsView.svelte', import.meta.url), 'utf8');
+
+  assert.ok(playerPage.includes('{const current = $derived(index === $player.current)}'));
+  assert.ok(playerPage.includes("{ current }]"));
+  assert.ok(playerPage.includes('<PlayingIndicator playing={$player.playing} />'));
+  assert.match(playerPage, /\.track-row\.current\s*\{[^}]*background-color:/s);
+
+  assert.ok(albumsPage.includes('{const currentTrack = $derived(index === current)}'));
+  assert.ok(albumsPage.includes('{ current: currentTrack }]'));
+  assert.ok(albumsPage.includes('<PlayingIndicator {playing} />'));
+  assert.match(albumsPage, /\.album-track\.current\s*\{[^}]*background:/s);
+});
+
+test('inherits the host theme without injecting global Skeleton tokens', async () => {
+  for (const file of await listClientFiles(root)) {
+    const code = await readFile(new URL(file), 'utf8');
+    assert.doesNotMatch(code, /--color-primary-50\s*:/);
+    assert.doesNotMatch(code, /--color-root-bg-light\s*:/);
+  }
+});
 
 async function listClientFiles(dir) {
   const files = [];
@@ -31,7 +113,7 @@ test('ships a native ESM entry and a reachable chunk under the client publish ro
   assert.equal(manifest.kem.client.root, './dist');
   assert.equal(manifest.kem.client.entry, './client.js');
   assert.equal(manifest.kem.host, './host.mjs');
-  assert.deepEqual(manifest.files, ['dist/', 'host.mjs']);
+  assert.deepEqual(manifest.files, ['dist/', 'host.mjs', 'host-dist/']);
 
   const files = new Set(await listClientFiles(root));
   const visited = new Set();
@@ -71,7 +153,7 @@ test('ships a native ESM entry and a reachable chunk under the client publish ro
   await visit(entry);
   assert.ok(visited.size > 1, 'Expected the entry to load a separate JS chunk');
   assert.deepEqual(visited, files, 'Every emitted JS file must be reachable from the entry');
-  for (const id of ['svelte', 'svelte/internal/client', 'svelte/internal/disclose-version', 'svelte/store']) {
+  for (const id of ['svelte/internal/client', 'svelte/internal/disclose-version', 'svelte/store']) {
     assert.ok(bare.has(id), `Expected shared external: ${id}`);
   }
 
@@ -123,16 +205,25 @@ test('registers the nav page, footer and desktop scope on one plugin fiber', asy
   };
 
   const originalWindow = globalThis.window;
+  const originalDocument = globalThis.document;
+  const style = { dataset: {}, textContent: '', remove() {} };
   globalThis.window = windowStub;
+  globalThis.document = {
+    createElement: () => style,
+    head: { append() {} },
+  };
   t.after(() => {
     if (originalWindow === undefined) delete globalThis.window;
     else globalThis.window = originalWindow;
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
   });
   const { default: plugin } = await import(entry.href);
   await plugin.apply(ctx);
 
   assert.equal(nav.id, 'local-player');
   assert.equal(nav.label, '本地播放器');
+  assert.equal(typeof nav.icon, 'function');
   assert.equal(typeof nav.view, 'function');
   assert.deepEqual(
     { name: surface.name, id: surface.id },
