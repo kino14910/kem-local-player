@@ -19,6 +19,20 @@ test('keeps bundled build dependencies out of offline runtime installation', () 
   assert.equal(manifest.devDependencies['music-metadata'], '^13.0.1');
 });
 
+test('declares a valid market category and searchable tags', () => {
+  const categories = new Set([
+    'media', 'productivity', 'development', 'system', 'network',
+    'customization', 'integration', 'game', 'other',
+  ]);
+  assert.ok(categories.has(manifest.kem.category), `Invalid category: ${manifest.kem.category}`);
+  assert.ok(Array.isArray(manifest.kem.tags) && manifest.kem.tags.length > 0);
+  assert.ok(manifest.kem.tags.length <= 20);
+  for (const tag of manifest.kem.tags) {
+    assert.ok(tag.length <= 32, `Tag too long: ${tag}`);
+    assert.match(tag, /^[a-z0-9]+(?:-[a-z0-9]+)*$/, `Invalid tag: ${tag}`);
+  }
+});
+
 test('declares the fade switch for the KEM settings page', async () => {
   const key = 'local-player.fade';
   assert.deepEqual(manifest.kem.configuration?.[key], {

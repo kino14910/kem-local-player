@@ -51,6 +51,7 @@ pnpm dev
 }
 ```
 
+- `kem.category` 使用 KEM 固定分类枚举（本插件为 `media`）；`kem.tags` 是小写 kebab-case 自由标签。二者参与市场搜索（如 `@category:"media" lyrics`），列表默认只展示分类；缺失分类会被迁移为 `other`。
 - `kem.client.root` 相对于 npm 包根目录；`kem.client.entry` 相对于该发布根目录，不包含 `dist/` 前缀。`host.mjs` 相对于包根目录，留在客户端发布根目录之外。
 - `host.mjs` 默认导出 `host-dist/host.mjs` 中的 Cordis 插件。Host 使用独立 SSR 构建，`better-sqlite3` 保持为运行时 external；发布包必须同时包含 `host.mjs` 和整个 `host-dist/`。
 - `dist/client.js` 默认导出 Cordis 插件，并通过相对路径静态导入 `./chunks/player-state-<hash>.js`。导航页、底栏与桌面控制共享该 chunk 中的同一个播放器 store。导入或分发时保留整个 `dist/` 目录结构。
@@ -94,7 +95,7 @@ pnpm run build   # 只构建
 
 ## 创建和发布插件
 
-1. 在 `package.json` 中设置 npm 包名、版本、作者和描述。将 `kem.id` 换成自己的唯一标识，以小写字母开头，可含小写字母、数字和连字符，最长 64 个字符。更新 `kem.title`、`kem.description` 和 `kem.client.label`。
+1. 在 `package.json` 中设置 npm 包名、版本、作者和描述。将 `kem.id` 换成自己的唯一标识，以小写字母开头，可含小写字母、数字和连字符，最长 64 个字符。更新 `kem.title`、`kem.description`、`kem.client.label` 以及 `kem.category` / `kem.tags`（分类只能取 KEM 已定义的值）。
 2. 运行 `pnpm pack` 或 `npm pack`。`prepack` 会重新构建；`.tgz` 包含整个 `dist/`（入口及分块）、独立的 `host.mjs`、整个 `host-dist/`（入口及分块）、`package.json` 和 README。不包含源码、测试或旧版播放器。可用 `tar -tf kem-local-player-<version>.tgz` 检查包内路径。
 3. 准备发布时，移除 `private: true`，将包发布到目标 npm registry，再将对应包名和版本加入 KEM 市场索引。
 
