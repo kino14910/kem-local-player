@@ -1,4 +1,5 @@
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, type Plugin } from 'vite';
 
 const sharedModules = new Set([
@@ -44,7 +45,7 @@ function checkClientOutput(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte({ compilerOptions: { runes: true, css: 'injected' } }), checkClientOutput()],
+  plugins: [tailwindcss(), svelte({ compilerOptions: { runes: true, css: 'injected' } }), checkClientOutput()],
   publicDir: false,
   build: {
     outDir: 'dist',
@@ -55,8 +56,8 @@ export default defineConfig({
       fileName: () => 'client.js',
     },
     rolldownOptions: {
-      // Expose unknown Svelte subpaths to the output check instead of bundling a second runtime.
-      external: /^svelte(?:\/|$)/,
+      // Bundle helper subpaths the KEM renderer cannot resolve as bare imports.
+      external: (id) => sharedModules.has(id),
       output: {
         chunkFileNames: 'chunks/[name]-[hash].js',
         codeSplitting: {

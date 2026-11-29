@@ -1,13 +1,15 @@
 {
 	"name": "kem-local-player",
-	"version": "0.1.0",
+	"version": "1.1.0",
+	"author": "kino",
 	"private": true,
 	"description": "使用 Svelte 5 编写的 KEM 客户端插件，共享 main 与 footer 状态",
 	"type": "module",
 	"packageManager": "pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0",
 	"files": [
 		"dist/",
-		"host.mjs"
+		"host.mjs",
+		"host-dist/"
 	],
 	"kem": {
 		"id": "local-player",
@@ -19,20 +21,41 @@
 			"entry": "./client.js",
 			"label": "本地播放器"
 		},
-		"host": "./host.mjs"
+		"host": "./host.mjs",
+		"configuration": {
+			"local-player.fade": {
+				"type": "boolean",
+				"default": true,
+				"title": "淡入淡出",
+				"description": "切歌、暂停与继续播放时平滑过渡音量"
+			}
+		}
 	},
 	"scripts": {
-		"dev": "vite build --watch",
-		"build": "vite build",
+		"dev": "pnpm run build:host && vite build --watch",
+		"build:host": "vite build --config vite.host.config.ts",
+		"build": "pnpm run build:host && vite build",
 		"prepack": "pnpm run build",
-		"check": "svelte-check --tsconfig ./tsconfig.json",
+		"check": "svelte-check --tsconfig ./tsconfig.json && pnpm run check:host",
+		"check:host": "tsc -p tsconfig.host.json",
 		"test": "pnpm run build && node --conditions=browser --test tests/*.test.mjs"
 	},
 	"devDependencies": {
+		"@skeletonlabs/skeleton": "^5.0.6",
+		"@skeletonlabs/skeleton-svelte": "^5.0.6",
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
+		"@tailwindcss/vite": "^4.3.5",
+		"@types/better-sqlite3": "^9.6.0",
+		"@types/node": "^26.6.11",
+		"bits-ui": "^2.22.0",
+		"music-metadata": "^13.0.1",
 		"svelte": "^5.58.0",
 		"svelte-check": "^4.7.8",
+		"tailwindcss": "^4.3.5",
 		"typescript": "^6.0.3",
 		"vite": "^8.3.8"
+	},
+	"dependencies": {
+		"better-sqlite3": "^13.2.0"
 	}
 }
