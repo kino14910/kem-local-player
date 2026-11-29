@@ -1,0 +1,810 @@
+import { parseBlob, selectCover } from 'music-metadata';
+import { WebAudioEngine } from '../audio/engine.ts';
+import type { AudioEngine } from '../audio/types.ts';
+import { parseSyltLyrics, type Lyric } from './sylt.ts';
+import type {
+  PlayerCapabilities,
+  PlayerEvent,
+  PlayerEventInput,
+  PlayerEventType,
+  PlayerSnapshot,
+  PlayerTrack,
+  PlaybackClock,
+  PlaybackProgress,
+  PlaybackState,
+  QueuePage,
+  QueuePosition,
+  Subscription,
+  VolumeCommand,
+  VolumeState,
+} from '../../packages/plugin-api/src/index.ts';
+
+export interface Track {
+  id: string;
+  name: string;
+  title: string;
+  artist: string;
+  album: string;
+  cover?: string;
+  coverMimeType?: string;
+  duration: number;
+  url: string;
+  lyrics: Lyric[];
+}
+
+export interface PlayerState {
+  tracks: Track[];
+  current: number;
+  playing: boolean;
+  status: PlaybackState;
+  duration: number;
+  position: number;
+  volume: number;
+  muted: boolean;
+  lastVolume: number;
+  fadeEnabled: boolean;
+  queueRevision: number;
+  revision: number;
+  error: { code: string; message: string; fatal: boolean } | null;
+}
+
+export interface PlayerServiceOptions {
+  createAudioEngine?: () => AudioEngine;
+  createId?: () => string;
+  now?: () => number;
+}
+
+interface EventListenerEntry {
+  events?: readonly PlayerEventType[];
+  listener: (event: PlayerEvent) => void;
+}
+
+let fallbackId = 0;
+
+function defaultCreateId() {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
+    return crypto.randomUUID();
+  }
+  fallbackId += 1;
+  return `id-${Date.now()}-${fallbackId}`;
+}
+
+function initialState(): PlayerState {
+  return {
+    tracks: [],
+    current: -1,
+    playing: false,
+    status: 'idle',
+    duration: 0,
+    position: 0,
+    volume: 0.8,
+    muted: false,
+    lastVolume: 0.8,
+    fadeEnabled: true,
+    queueRevision: 0,
+    revision: 0,
+    error: null,
+  };
+}
+
+export class PlayerService {
+  private state: PlayerState;
+  private sessionId: string;
+  private readonly createAudioEngine: () => AudioEngine;
+  private readonly createId: () => string;
+  private readonly now: () => number;
+  private engine?: AudioEngine;
+  private unsubscribeEngine?: () => void;
+  private lastEngineSnapshot: ReturnType<AudioEngine['getSnapshot']> | undefined;
+  private hostBoot?: string;
+  private playbackRevision = 0;
+  private playbackQueue: string[] = [];
+  private importRevision = 0;
+  private wantsPlayback = false;
+  private resetting = false;
+  private clockAnchor = 0;
+  private eventSequence = 0;
+  private readonly stateListeners = new Set<(state: PlayerState) => void>();
+  private readonly eventListeners = new Set<EventListenerEntry>();
+
+  constructor(options: PlayerServiceOptions = {}) {
+    this.createAudioEngine = options.createAudioEngine ?? (() => new WebAudioEngine());
+    this.createId = options.createId ?? defaultCreateId;
+    this.now =
+      options.now ??
+      (() => (typeof performance === 'undefined' ? Date.now() : performance.now()));
+    this.sessionId = this.createId();
+    this.state = initialState();
+    this.clockAnchor = this.now();
+  }
+
+  getState(): Readonly<PlayerState> {
+    return this.state;
+  }
+
+  setState(next: PlayerState) {
+    this.playbackQueue = [];
+    this.state = {
+      ...this.state,
+      ...next,
+      revision: this.state.revision + 1,
+    };
+    this.clockAnchor = this.now();
+    this.notifyState();
+  }
+
+  subscribe(listener: (state: PlayerState) => void) {
+    this.stateListeners.add(listener);
+    listener(this.state);
+    return () => {
+      this.stateListeners.delete(listener);
+    };
+  }
+
+  getCapabilities(): PlayerCapabilities {
+    return {
+      read: true,
+      control: true,
+      queueWrite: true,
+      clock: true,
+    };
+  }
+
+  getCurrentTrack(): PlayerTrack | null {
+    const track = this.state.tracks[this.state.current];
+    return track ? this.toPublicTrack(track) : null;
+  }
+
+  getPlaybackState(): PlaybackState {
+    return this.state.status;
+  }
+
+  getClock(): PlaybackClock {
+    const elapsed =
+      this.state.status === 'playing'
+        ? Math.max(0, (this.now() - this.clockAnchor) / 1000)
+        : 0;
+    const rate = this.state.status === 'playing' ? 1 : 0;
+    const track = this.state.tracks[this.state.current];
+    const position = this.clampPosition(this.state.position + elapsed * rate);
+    return {
+      sessionId: this.sessionId,
+      trackId: track?.id ?? null,
+      state: this.state.status,
+      positionSeconds: position,
+      anchorMonotonicMs: this.now(),
+      rate,
+    };
+  }
+
+  getProgress(): PlaybackProgress {
+    const clock = this.getClock();
+    return {
+      position: clock.positionSeconds,
+      duration: this.state.duration,
+    };
+  }
+
+  getVolume(): VolumeState {
+    return {
+      value: this.state.volume,
+      muted: this.state.muted,
+    };
+  }
+
+  getSnapshot(): PlayerSnapshot {
+    return {
+      sessionId: this.sessionId,
+      revision: this.state.revision,
+      state: this.state.status,
+      currentTrack: this.getCurrentTrack(),
+      progress: this.getProgress(),
+      clock: this.getClock(),
+      volume: this.getVolume(),
+      queueRevision: this.state.queueRevision,
+      error: this.state.error,
+    };
+  }
+
+  subscribeEvents(input: {
+    events?: readonly PlayerEventType[];
+    listener: (event: PlayerEvent) => void;
+  }): Subscription<PlayerEvent> {
+    const entry: EventListenerEntry = {
+      events: input.events ? [...input.events] : undefined,
+      listener: input.listener,
+    };
+    this.eventListeners.add(entry);
+    let closed = false;
+    return {
+      id: this.createId(),
+      get closed() {
+        return closed;
+      },
+      unsubscribe: () => {
+        if (closed) return;
+        closed = true;
+        this.eventListeners.delete(entry);
+      },
+    };
+  }
+
+  readonly queue = {
+    get: async (input?: { offset?: number; limit?: number }): Promise<QueuePage> => {
+      const offset = Math.max(0, Math.trunc(input?.offset ?? 0));
+      const limit = Math.max(0, Math.trunc(input?.limit ?? this.state.tracks.length));
+      return {
+        revision: this.state.queueRevision,
+        total: this.state.tracks.length,
+        items: this.state.tracks
+          .slice(offset, offset + limit)
+          .map((track) => this.toPublicTrack(track)),
+      };
+    },
+
+    play: async (input: { trackId: string }): Promise<void> => {
+      const index = this.state.tracks.findIndex((track) => track.id === input.trackId);
+      if (index >= 0) await this.playAt(index);
+    },
+
+    add: async (input: {
+      trackIds: readonly string[];
+      position?: QueuePosition;
+    }): Promise<void> => {
+      const byId = new Map(this.state.tracks.map((track) => [track.id, track]));
+      const additions = input.trackIds
+        .map((id) => byId.get(id))
+        .filter((track): track is Track => !!track);
+      if (!additions.length) return;
+
+      const tracks = [...this.state.tracks];
+      const position = input.position ?? { kind: 'end' };
+      let insertAt = tracks.length;
+      if (position.kind === 'next') insertAt = this.state.current + 1;
+      if (position.kind === 'index') {
+        insertAt = Math.max(0, Math.min(tracks.length, Math.trunc(position.index)));
+      }
+      const currentId = this.state.tracks[this.state.current]?.id;
+      tracks.splice(insertAt, 0, ...additions);
+      const current = currentId
+        ? tracks.findIndex((track) => track.id === currentId)
+        : this.state.current;
+      this.commit({ tracks, current });
+      this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
+    },
+
+    remove: async (input: { trackIds: readonly string[] }): Promise<void> => {
+      const removed = new Set(input.trackIds);
+      const previousTracks = this.state.tracks;
+      const currentTrack = previousTracks[this.state.current];
+      const removesCurrent = !!currentTrack && removed.has(currentTrack.id);
+      const tracks = this.state.tracks.filter((track) => !removed.has(track.id));
+      if (tracks.length === this.state.tracks.length) return;
+      this.playbackQueue = removesCurrent
+        ? []
+        : this.playbackQueue.filter((id) => !removed.has(id));
+
+      let current = this.state.current;
+      let patch: Partial<PlayerState> = { tracks };
+      if (removesCurrent) {
+        void this.engine?.pause();
+        this.wantsPlayback = false;
+        current = Math.min(this.state.current, tracks.length - 1);
+        patch = {
+          ...patch,
+          current,
+          playing: false,
+          status: tracks.length ? 'stopped' : 'idle',
+          position: 0,
+          duration: tracks[current]?.duration ?? 0,
+          error: null,
+        };
+      } else if (currentTrack) {
+        current = tracks.findIndex((track) => track.id === currentTrack.id);
+        patch.current = current;
+      }
+
+      this.commit(patch);
+      for (const track of previousTracks) {
+        if (removed.has(track.id)) this.revokeTrack(track);
+      }
+      this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
+      if (removesCurrent) {
+        this.emit({ type: 'track.changed', track: this.getCurrentTrack(), queueRevision: this.state.queueRevision });
+        this.emit({ type: 'state.changed', state: this.state.status });
+      }
+    },
+
+    move: async (input: { trackId: string; toIndex: number }): Promise<void> => {
+      const from = this.state.tracks.findIndex((track) => track.id === input.trackId);
+      if (from < 0) return;
+      const to = Math.max(0, Math.min(this.state.tracks.length - 1, Math.trunc(input.toIndex)));
+      if (from === to) return;
+      const tracks = [...this.state.tracks];
+      const [track] = tracks.splice(from, 1);
+      tracks.splice(to, 0, track);
+      const currentId = this.state.tracks[this.state.current]?.id;
+      const current = currentId
+        ? tracks.findIndex((item) => item.id === currentId)
+        : this.state.current;
+      this.commit({ tracks, current });
+      this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
+    },
+
+    clear: async (input?: { keepCurrent?: boolean }): Promise<void> => {
+      const current = this.state.tracks[this.state.current];
+      if (input?.keepCurrent && current) {
+        for (const track of this.state.tracks) {
+          if (track.id !== current.id) this.revokeTrack(track);
+        }
+        this.commit({
+          tracks: [current],
+          current: 0,
+          position: 0,
+          duration: current.duration,
+        });
+      } else {
+        this.clearMedia();
+        this.commit({
+          tracks: [],
+          current: -1,
+          playing: false,
+          status: 'idle',
+          position: 0,
+          duration: 0,
+          error: null,
+        });
+        this.emit({ type: 'track.changed', track: null, queueRevision: this.state.queueRevision });
+        this.emit({ type: 'state.changed', state: this.state.status });
+      }
+      this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
+    },
+  };
+
+  async selectFolder(files: FileList | File[]) {
+    const items = Array.from(files);
+    const audioFiles = items
+      .filter((file) => /\.(mp3|m4a|aac|ogg|opus|wav|flac|webm)$/i.test(file.name))
+      .sort((a, b) => relativePath(a).localeCompare(relativePath(b)));
+    if (!audioFiles.length) return;
+
+    const revision = ++this.importRevision;
+    const tracks = await Promise.all(
+      audioFiles.map(async (file) => {
+        const metadata = await parseBlob(file, { duration: true }).catch(() => undefined);
+        const parsedDuration = metadata?.format.duration;
+        const picture = selectCover(
+          metadata?.common.picture?.filter((entry) => /^image\//i.test(entry.format)),
+        );
+        const cover = picture?.data.byteLength
+          ? URL.createObjectURL(new Blob([new Uint8Array(picture.data)], { type: picture.format }))
+          : undefined;
+        return {
+          id: this.createId(),
+          name: file.name,
+          title:
+            metadata?.common.title?.trim() ||
+            file.name.replace(/\.[^.]+$/, '') ||
+            file.name,
+          artist:
+            metadata?.common.artist?.trim() ||
+            metadata?.common.artists?.map((value) => value.trim()).filter(Boolean).join('、') ||
+            '未知歌手',
+          album: metadata?.common.album?.trim() || '',
+          cover,
+          coverMimeType: picture?.format,
+          duration:
+            typeof parsedDuration === 'number' && Number.isFinite(parsedDuration)
+              ? parsedDuration
+              : 0,
+          url: URL.createObjectURL(file),
+          lyrics: parseSyltLyrics(metadata?.common.lyrics),
+        } satisfies Track;
+      }),
+    );
+
+    if (revision !== this.importRevision) {
+      for (const track of tracks) this.revokeTrack(track);
+      return;
+    }
+
+    this.commit({
+      tracks: [...this.state.tracks, ...tracks],
+      current: this.state.current < 0 ? 0 : this.state.current,
+    });
+    this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
+    await this.playAt(this.state.current);
+  }
+
+  async playAt(index: number) {
+    this.playbackQueue = [];
+    await this.playTrack(index);
+  }
+
+  async playAlbum(indices: readonly number[]) {
+    const queue = [...new Set(indices)]
+      .map((index) => this.state.tracks[index]?.id)
+      .filter((id): id is string => !!id);
+    if (!queue.length) return;
+    this.playbackQueue = queue;
+    await this.playTrack(this.state.tracks.findIndex((track) => track.id === queue[0]));
+  }
+
+  private async playTrack(index: number) {
+    const track = this.state.tracks[index];
+    if (!track) return;
+    const revision = ++this.playbackRevision;
+    this.wantsPlayback = true;
+    this.commit({
+      current: index,
+      playing: false,
+      status: 'loading',
+      duration: track.duration,
+      position: 0,
+      error: null,
+    });
+    this.clockAnchor = this.now();
+    this.emit({
+      type: 'track.changed',
+      track: this.toPublicTrack(track),
+      queueRevision: this.state.queueRevision,
+    });
+    this.emit({ type: 'state.changed', state: this.state.status });
+
+    const engine = this.ensureEngine();
+    this.applyVolume();
+    await engine.load(
+      { id: track.id, url: track.url, durationHint: track.duration },
+      { autoplay: true },
+    );
+    if (revision !== this.playbackRevision || this.resetting) return;
+    if (engine.getSnapshot().phase === 'error') this.wantsPlayback = false;
+  }
+
+  async play(input?: { trackId?: string }) {
+    if (input?.trackId) {
+      await this.queue.play({ trackId: input.trackId });
+      return;
+    }
+    if (this.state.current < 0) {
+      if (this.state.tracks.length) await this.playAt(0);
+      return;
+    }
+    const engine = this.ensureEngine();
+    this.applyVolume();
+    if (engine.getSnapshot().trackId !== this.state.tracks[this.state.current]?.id) {
+      await this.playAt(this.state.current);
+      return;
+    }
+    const revision = ++this.playbackRevision;
+    this.wantsPlayback = true;
+    this.commit({ status: 'loading', playing: false, error: null });
+    this.emit({ type: 'state.changed', state: this.state.status });
+    await engine.play();
+    if (revision !== this.playbackRevision || this.resetting) return;
+    if (engine.getSnapshot().phase === 'error') this.wantsPlayback = false;
+  }
+
+  async pause() {
+    this.playbackRevision += 1;
+    this.wantsPlayback = false;
+    this.commit({ playing: false, status: this.state.current < 0 ? 'idle' : 'paused' });
+    this.clockAnchor = this.now();
+    this.emit({ type: 'state.changed', state: this.state.status });
+    await this.engine?.pause();
+  }
+
+  async stop() {
+    this.playbackRevision += 1;
+    this.wantsPlayback = false;
+    this.commit({
+      playing: false,
+      status: this.state.current < 0 ? 'idle' : 'stopped',
+      position: 0,
+    });
+    this.clockAnchor = this.now();
+    this.emit({ type: 'state.changed', state: this.state.status });
+    this.engine?.stop();
+  }
+
+  async toggle() {
+    if (this.wantsPlayback || this.state.status === 'playing' || this.state.status === 'buffering') {
+      await this.pause();
+    } else {
+      await this.play();
+    }
+  }
+
+  async next() {
+    if (!this.state.tracks.length) return;
+    const currentId = this.state.tracks[this.state.current]?.id;
+    const queuePosition = currentId ? this.playbackQueue.indexOf(currentId) : -1;
+    if (queuePosition >= 0) {
+      const nextId = this.playbackQueue[(queuePosition + 1) % this.playbackQueue.length];
+      const index = this.state.tracks.findIndex((track) => track.id === nextId);
+      if (index >= 0) {
+        await this.playTrack(index);
+        return;
+      }
+    }
+    this.playbackQueue = [];
+    await this.playTrack((this.state.current + 1) % this.state.tracks.length);
+  }
+
+  async previous() {
+    if (!this.state.tracks.length) return;
+    const currentId = this.state.tracks[this.state.current]?.id;
+    const queuePosition = currentId ? this.playbackQueue.indexOf(currentId) : -1;
+    if (queuePosition >= 0) {
+      const previousId =
+        this.playbackQueue[(queuePosition - 1 + this.playbackQueue.length) % this.playbackQueue.length];
+      const index = this.state.tracks.findIndex((track) => track.id === previousId);
+      if (index >= 0) {
+        await this.playTrack(index);
+        return;
+      }
+    }
+    this.playbackQueue = [];
+    await this.playTrack((this.state.current - 1 + this.state.tracks.length) % this.state.tracks.length);
+  }
+
+  async seek(seconds: number): Promise<PlaybackProgress> {
+    if (!Number.isFinite(seconds)) {
+      throw new TypeError('seek seconds must be finite');
+    }
+    const engine = this.engine;
+    if (!engine) return this.getProgress();
+    const snapshot = engine.getSnapshot();
+    const duration = this.state.tracks[this.state.current]?.duration || snapshot.duration || 0;
+    const position = Math.max(0, Math.min(seconds, duration));
+    const seeking = engine.seek(position);
+    this.commit({ position });
+    this.clockAnchor = this.now();
+    const progress = this.getProgress();
+    this.emit({ type: 'progress', progress, clock: this.getClock() });
+    await seeking;
+    return progress;
+  }
+
+  setVolume(input: number | VolumeCommand) {
+    const command: VolumeCommand = typeof input === 'number' ? { volume: input } : input;
+    if (command.volume !== undefined) {
+      if (!Number.isFinite(command.volume)) {
+        throw new TypeError('volume must be finite');
+      }
+      const value = Math.max(0, Math.min(1, command.volume));
+      this.state = {
+        ...this.state,
+        volume: value,
+        lastVolume: value > 0 ? value : this.state.lastVolume,
+        muted: command.muted ?? value === 0,
+      };
+    } else {
+      this.state = {
+        ...this.state,
+        muted: command.muted,
+      };
+    }
+    this.state.revision += 1;
+    this.applyVolume();
+    this.notifyState();
+    this.emit({ type: 'volume.changed', volume: this.getVolume() });
+  }
+
+  setMuted(muted: boolean) {
+    this.setVolume({ muted });
+  }
+
+  setFadeEnabled(enabled: boolean) {
+    this.commit({ fadeEnabled: enabled });
+    this.engine?.setFadeEnabled(enabled);
+  }
+
+  currentLyric() {
+    const track = this.state.tracks[this.state.current];
+    if (!track?.lyrics.length) return null;
+    const position = this.getClock().positionSeconds;
+    const line = track.lyrics.find(
+      (lyric, index) =>
+        position >= lyric.time &&
+        (track.lyrics[index + 1]?.time ?? Infinity) > position,
+    );
+    return line?.text ?? null;
+  }
+
+  async dispose() {
+    this.importRevision += 1;
+    this.playbackRevision += 1;
+    this.resetting = true;
+    this.clearMedia();
+    const closing = this.detachEngine();
+    this.sessionId = this.createId();
+    this.state = initialState();
+    this.clockAnchor = this.now();
+    this.resetting = false;
+    this.notifyState();
+    this.emit({ type: 'track.changed', track: null, queueRevision: 0 });
+    this.emit({ type: 'state.changed', state: 'idle' });
+    await closing;
+  }
+
+  async observeHostBoot(bootId: string | undefined) {
+    if (!bootId || bootId === this.hostBoot) return;
+    const first = this.hostBoot === undefined;
+    this.hostBoot = bootId;
+    if (first) return;
+
+    this.importRevision += 1;
+    this.playbackRevision += 1;
+    this.resetting = true;
+    this.clearMedia();
+    const closing = this.detachEngine();
+    const { volume, muted, lastVolume, fadeEnabled } = this.state;
+    this.sessionId = this.createId();
+    this.state = {
+      ...initialState(),
+      volume,
+      muted,
+      lastVolume,
+      fadeEnabled,
+    };
+    this.clockAnchor = this.now();
+    this.resetting = false;
+    this.notifyState();
+    this.emit({ type: 'track.changed', track: null, queueRevision: 0 });
+    this.emit({ type: 'state.changed', state: 'idle' });
+    await closing;
+  }
+
+  private ensureEngine() {
+    if (this.engine) return this.engine;
+    const engine = this.createAudioEngine();
+    this.engine = engine;
+    engine.setFadeEnabled(this.state.fadeEnabled);
+    this.applyVolume();
+    this.unsubscribeEngine = engine.subscribe((snapshot) => {
+      this.handleEngineSnapshot(engine, snapshot);
+    });
+    return engine;
+  }
+
+  private async detachEngine() {
+    const engine = this.engine;
+    if (!engine) return;
+    this.unsubscribeEngine?.();
+    this.unsubscribeEngine = undefined;
+    this.engine = undefined;
+    this.lastEngineSnapshot = undefined;
+    await engine.dispose();
+  }
+
+  private handleEngineSnapshot(engine: AudioEngine, snapshot: ReturnType<AudioEngine['getSnapshot']>) {
+    if (engine !== this.engine || this.resetting) return;
+    const currentId = this.state.tracks[this.state.current]?.id;
+    if (snapshot.trackId !== currentId || (!snapshot.trackId && this.wantsPlayback)) return;
+
+    const previous = this.state;
+    const previousEngine = this.lastEngineSnapshot;
+    this.lastEngineSnapshot = snapshot;
+    const trackChanged = snapshot.trackId !== previousEngine?.trackId;
+    const enginePositionChanged = trackChanged || snapshot.position !== previousEngine?.position;
+    const engineDurationChanged =
+      snapshot.duration > 0 && (trackChanged || snapshot.duration !== previousEngine?.duration);
+    const positionChanged = enginePositionChanged && previous.position !== snapshot.position;
+    const durationChanged = engineDurationChanged && previous.duration !== snapshot.duration;
+    const status: PlaybackState =
+      snapshot.phase === 'playing'
+        ? 'playing'
+        : snapshot.phase === 'buffering'
+          ? 'buffering'
+          : snapshot.phase === 'loading'
+            ? 'loading'
+            : snapshot.phase === 'error'
+              ? 'error'
+              : snapshot.phase === 'idle' || snapshot.phase === 'closed'
+                ? previous.current < 0 ? 'idle' : 'stopped'
+                : 'paused';
+    const statusChanged = previous.status !== status || previous.playing !== (snapshot.phase === 'playing');
+    const error = snapshot.error
+      ? { code: snapshot.error.code, message: snapshot.error.message, fatal: false }
+      : null;
+    const errorChanged = previous.error?.code !== error?.code || previous.error?.message !== error?.message;
+    if (snapshot.phase === 'error') this.wantsPlayback = false;
+
+    this.state = {
+      ...previous,
+      position: enginePositionChanged ? snapshot.position : previous.position,
+      duration: engineDurationChanged ? snapshot.duration : previous.duration,
+      playing: snapshot.phase === 'playing',
+      status,
+      error,
+      revision: previous.revision + 1,
+    };
+    if (positionChanged || statusChanged) this.clockAnchor = this.now();
+    this.notifyState();
+
+    if (positionChanged || durationChanged) {
+      this.emit({ type: 'progress', progress: this.getProgress(), clock: this.getClock() });
+    }
+    if (errorChanged && error) this.emit({ type: 'error', error });
+    if (statusChanged) this.emit({ type: 'state.changed', state: status });
+    if (snapshot.phase === 'ended') {
+      this.wantsPlayback = false;
+      const track = previous.tracks[previous.current];
+      if (track) this.emit({ type: 'ended', track: this.toPublicTrack(track) });
+      void this.next();
+    }
+  }
+
+  private clearMedia() {
+    this.playbackRevision += 1;
+    this.wantsPlayback = false;
+    this.playbackQueue = [];
+    this.engine?.stop();
+    for (const track of this.state.tracks) this.revokeTrack(track);
+  }
+
+  private commit(patch: Partial<PlayerState>) {
+    this.state = {
+      ...this.state,
+      ...patch,
+      queueRevision: patch.tracks ? this.state.queueRevision + 1 : this.state.queueRevision,
+      revision: this.state.revision + 1,
+    };
+    this.notifyState();
+  }
+
+  private notifyState() {
+    for (const listener of [...this.stateListeners]) listener(this.state);
+  }
+
+  private emit(event: PlayerEventInput) {
+    this.eventSequence += 1;
+    const value = {
+      ...event,
+      sessionId: this.sessionId,
+      sequence: this.eventSequence,
+      emittedAt: Date.now(),
+    } as PlayerEvent;
+    for (const entry of [...this.eventListeners]) {
+      if (entry.events && !entry.events.includes(value.type)) continue;
+      try {
+        entry.listener(value);
+      } catch (error) {
+        if (typeof reportError === 'function') reportError(error);
+        else console.error(error);
+      }
+    }
+  }
+
+  private applyVolume() {
+    this.engine?.setVolume(this.state.muted ? 0 : this.state.volume);
+  }
+
+  private clampPosition(position: number) {
+    if (!Number.isFinite(position)) return 0;
+    return Math.max(0, Math.min(position, this.state.duration || Infinity));
+  }
+
+  private revokeTrack(track: Track) {
+    URL.revokeObjectURL(track.url);
+    if (track.cover) URL.revokeObjectURL(track.cover);
+  }
+
+  private toPublicTrack(track: Track): PlayerTrack {
+    return {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      duration: track.duration,
+      artwork: track.cover
+        ? { id: track.cover, mimeType: track.coverMimeType ?? 'image/*' }
+        : undefined,
+    };
+  }
+}
+
+const relativePath = (file: File) => file.webkitRelativePath || file.name;
+
+export const playerService = new PlayerService();
