@@ -252,16 +252,23 @@
     padding: 1rem 0.7rem 1rem 1rem;
   }
 
-  :global(.album-scroll [data-scroll-area-scrollbar-y]) {
+  :global(.album-scrollbar) {
+    display: flex;
     width: 10px;
     padding: 2px;
+    touch-action: none;
+    user-select: none;
     transition: opacity 160ms ease;
   }
 
-  :global(.album-scroll [data-scroll-area-thumb-y]) {
-    width: 100%;
+  :global(.album-scrollbar[data-state='hidden']) {
+    opacity: 0;
+  }
+
+  :global(.album-scrollbar-thumb) {
+    flex: 1;
     border-radius: 9999px;
-    background: color-mix(in srgb, var(--color-surface-500) 42%, transparent);
+    background: color-mix(in srgb, var(--color-surface-500, #64748b) 46%, transparent);
   }
 
   .album-grid {
@@ -348,10 +355,10 @@
 
   .album-meta {
     display: flex;
-    height: 4.9rem;
+    height: 4.5rem;
     min-width: 0;
     flex-direction: column;
-    padding: 0.7rem 0.75rem;
+    padding: 0.5rem 0.75rem;
   }
 
   .album-title,

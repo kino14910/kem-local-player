@@ -304,7 +304,6 @@
   .duration-cell {
     width: 5rem;
     font-variant-numeric: tabular-nums;
-    text-align: right;
     white-space: nowrap;
   }
 

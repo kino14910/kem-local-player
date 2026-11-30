@@ -17,7 +17,11 @@
 		"title": "本地播放器",
 		"description": "本地音频播放器与桌面歌词",
 		"category": "media",
-		"tags": ["music", "audio", "player", "playlist", "lyrics", "sqlite"],
+		"tags": [
+			"music",
+			"audio",
+			"player"
+		],
 		"client": {
 			"root": "./dist",
 			"entry": "./client.js",
@@ -43,6 +47,7 @@
 		"test": "pnpm run build && node --conditions=browser --test tests/*.test.mjs"
 	},
 	"devDependencies": {
+		"@humanspeak/svelte-headless-table": "^7.1.0",
 		"@skeletonlabs/skeleton": "^5.0.6",
 		"@skeletonlabs/skeleton-svelte": "^5.0.6",
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
