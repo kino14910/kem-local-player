@@ -1,5 +1,8 @@
 node_modules
 
+# Local agent memory (not part of the repository)
+.workbuddy
+
 # Output
 .output
 .vercel

@@ -3,7 +3,7 @@
 	"version": "1.1.0",
 	"author": "kino",
 	"private": true,
-	"description": "使用 Svelte 5 编写的 KEM 客户端插件，共享 main 与 footer 状态",
+	"description": "本地音频播放器、曲库与播放队列",
 	"type": "module",
 	"packageManager": "pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0",
 	"files": [
@@ -15,7 +15,7 @@
 		"id": "local-player",
 		"apiVersion": 1,
 		"title": "本地播放器",
-		"description": "本地音频播放器与桌面歌词",
+		"description": "本地音频播放器、曲库与播放队列",
 		"category": "media",
 		"tags": [
 			"music",
@@ -53,6 +53,7 @@
 		"test": "pnpm run build && node --conditions=browser --test tests/*.test.mjs"
 	},
 	"devDependencies": {
+		"@deepseek-ai/cordis": "4.1.0",
 		"@humanspeak/svelte-headless-table": "^7.1.0",
 		"@skeletonlabs/skeleton": "^5.0.6",
 		"@skeletonlabs/skeleton-svelte": "^5.0.6",

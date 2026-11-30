@@ -6,9 +6,9 @@
 | --- | --- | --- |
 | 导航页 | `src/PlayerMain.svelte` | 曲库列表、播放控制、进度与音量 |
 | 底栏 | `src/PlayerFooter.svelte` | 常驻主界面底部，切页不中断播放 |
-| 托盘与浮窗 | `src/client.ts` | 托盘菜单控制播放，浮窗显示歌词 |
+| 托盘 | `src/client.ts` | 托盘菜单控制播放 |
 | 状态 | `src/player-store.ts` | 单一 store，被导航页与底栏共同订阅 |
-| Host 曲库 | `host/index.ts` | SQLite、目录扫描、元数据与 SYLT 歌词缓存、设置服务 |
+| Host 曲库 | `host/index.ts` | SQLite、目录扫描、元数据与设置服务 |
 
 ## 旧版窗口播放器
 
@@ -29,7 +29,8 @@ pnpm dev
 | --- | --- |
 | 导航页 | `src/PlayerMain.svelte` |
 | 底栏 | `src/PlayerFooter.svelte` |
-| 播放状态、曲库、SYLT 歌词 | `src/player-store.ts`、`src/core/sylt.ts` |
+| 播放状态与曲库 | `src/player-store.ts`、`src/core/player-service.ts` |
+| 歌词解析、同步与 UI | 独立仓库 [kem-local-player-lyrics](https://github.com/kino14910/kem-local-player-lyrics) |
 | 插件标识、市场标题、标签及入口 | `package.json` 的 `kem` 字段 |
 | 贡献注册与桌面能力 | `src/client.ts` |
 | KEM Host 端逻辑 | `host/`；`host.mjs` 转发构建产物 |
@@ -67,6 +68,31 @@ pnpm dev
 - 「重载 Host」会重新加载窗口，插件按新 bundle 重新激活，内存态回到初始值。
 - 每个窗口拥有自己的 Cordis Context 和 bundle 实例，播放状态不跨窗口共享；需要跨窗口时应在 Host 侧持久化。
 
+## Player API 服务
+
+插件激活时把播放器注册为 Cordis 服务 `player`，其他客户端插件用 `inject: ['player']` 取得只读快照、
+`PlaybackClock`、事件订阅以及受能力门控的播放/队列操作；服务随 `local-player` 的 Fiber 一起注册与撤销。
+公开类型在 `packages/plugin-api/src/player.ts`，实现见 `src/services/player-api.ts`，消费者示例见
+`examples/player-consumer/client.ts`。接口、时钟语义、事件与生命周期见
+[`docs/player-api.md`](./docs/player-api.md)。
+
+## 歌词服务（Lyrics API）
+
+同一 Fiber 还注册 `lyrics` 与 `librarySource`：前者管理歌词 Provider（优先级、顺序查询、超时、
+按修订号失效的内存缓存、并发去重），后者在授权曲库内提供 `audio:<trackId>` /
+`lyrics-sidecar:<trackId>` 句柄的分块读取。导入目录时会在同目录按同名 basename 配对 `.lrc`，
+但不在播放器内解析；歌词由独立仓库的 `local-lyrics` 插件注册 Provider，播放器本身不再解析或展示歌词。
+类型见 `packages/plugin-api/src/providers.ts`，消费者示例见
+`examples/lyrics-consumer/client.ts`，完整说明见 [`docs/lyrics-api.md`](./docs/lyrics-api.md)。
+
+## 独立歌词插件
+
+歌词插件已拆分为独立仓库 [kem-local-player-lyrics](https://github.com/kino14910/kem-local-player-lyrics)
+（`kem.id: local-lyrics`），负责 LRC / SYLT / USLT 解析、歌词同步、滚动高亮、底栏歌词和桌面 Caption。
+它通过公开 `player`、`lyrics`、`librarySource` 服务通信，并随播放器依赖一起加载与卸载；
+本仓库不再包含任何歌词解析代码或歌词插件源码。构建、安装、来源优先级和边界见该仓库的
+[`docs/local-lyrics.md`](https://github.com/kino14910/kem-local-player-lyrics/blob/main/docs/local-lyrics.md)。
+
 ## 音乐目录管理
 
 导航页的「管理音乐目录」打开 Bits UI Dialog，集中查看、添加和移除音乐目录，并显示导入进度、空目录、读取失败与按文件名回退的告警。目录以所选文件夹的相对根名加内容指纹识别：重复选择同一目录不会重复导入，内容变化时原地刷新并保留未变文件的播放身份；移除只删除曲库中的曲目并释放 Blob URL，不读写或删除磁盘文件。
@@ -83,7 +109,7 @@ KEM 目前不向 Renderer 暴露绝对路径或目录选择桥接，所以目录
 
 Host 插件会在用户数据目录下创建 `local-player/library.sqlite3`，默认从实验性的 `ctx.baseUrl` 推导目录，也支持可选的 `dataDir` Host 配置。数据库启用外键、WAL 和 `busy_timeout`，通过 `PRAGMA user_version` 管理 Schema，并拒绝打开更高版本。
 
-Host 以 `localPlayerLibrary` 服务提供曲库读取、绝对路径目录导入、取消、进度、歌词和设置能力。导入按批次事务写入；重复扫描幂等，文件缺失只更新数据库状态，绝不修改、移动或删除音乐文件。歌词从音频的 ID3 SYLT 帧读取并缓存到 SQLite，不再扫描或配对 `.lrc` 文件。停用插件时会取消并等待在途导入结束，再关闭数据库。
+Host 以 `localPlayerLibrary` 服务提供曲库读取、绝对路径目录导入、取消、进度和设置能力。导入按批次事务写入；重复扫描幂等，文件缺失只更新数据库状态，绝不修改、移动或删除音乐文件。歌词解析与缓存已迁出播放器；旧 `lyrics_json` 列仅为兼容既有 SQLite Schema，新导入将其写为 `null`。停用插件时会取消并等待在途导入结束，再关闭数据库。
 
 当前 KEM 尚没有通用 Host-to-Renderer RPC、返回绝对路径的目录选择器或本地媒体重开桥接，因此 Renderer 仍使用现有内存曲库，SQLite 服务尚未接入导航页与底栏。真实 KEM/Electron 环境中的 `better-sqlite3` 原生 ABI 也需要在发布前验证。详细边界和后续任务见 [`docs/sqlite-migration-plan.md`](./docs/sqlite-migration-plan.md)。
 
@@ -95,15 +121,15 @@ pnpm test        # 构建 + bundle、Host、SQLite、扫描与播放器回归测
 pnpm run build   # 只构建
 ```
 
-`pnpm test` 会先构建，再检查入口与分块的 ESM 导入图、相对路径和共享裸导入。测试使用 Node 的 `--conditions=browser` 选中真实 Svelte 客户端运行时，原生导入入口并验证 Cordis 默认导出、导航/底栏注册与桌面资源清理；同时验证 Host `bootId` 变化时旧曲目与 ObjectURL 会被回收。Host 测试使用真实临时目录和 SQLite，覆盖幂等导入、SYLT 歌词、缺失文件、取消后重启恢复、Schema 完整性及音乐文件 SHA-256 不变性。
+`pnpm test` 会先构建播放器，再检查入口与分块的 ESM 导入图、相对路径和共享裸导入。测试使用 Node 的 `--conditions=browser` 选中真实 Svelte 客户端运行时，原生导入入口并验证 Cordis 默认导出、导航/底栏注册与桌面资源清理；同时验证 Host `bootId` 变化时旧曲目与 ObjectURL 会被回收。Host 测试使用真实临时目录和 SQLite，覆盖幂等导入、歌词不进入 Host 缓存、缺失文件、取消后重启恢复、Schema 完整性及音乐文件 SHA-256 不变性。歌词插件自身的 LRC / SYLT / USLT、时钟同步、快速切歌、设置、依赖缺失和 Provider 卸载测试在独立仓库中执行。
 
 在 KEM 里的人工验收：
 
-1. 启用插件，打开导航「本地播放器」，点击「管理音乐目录」并添加包含 ID3 SYLT 同步歌词的音频文件夹。
-2. 底栏出现控制条，导航页与底栏显示同一曲目，进度同步。
+1. 启用 `local-player` 与 `local-lyrics`，打开导航「本地播放器」，点击「管理音乐目录」并添加包含 LRC、ID3 SYLT 或 USLT 歌词的音频文件夹。
+2. 底栏出现控制条，导航页与底栏显示同一曲目，进度同步；歌词插件底栏与「歌词」导航页显示当前行。
 3. 切到其他导航页再切回，底栏保持挂载、播放不中断。
-4. 托盘菜单可播放/暂停、上一首、下一首，浮窗显示歌词。
-5. 停用插件，导航项、底栏、托盘菜单和浮窗同时消失；重新启用后恢复，曲库清空。
+4. 托盘菜单可播放/暂停、上一首、下一首；桌面 Caption 显示歌词插件提供的当前行。
+5. 停用歌词插件，其导航项、底栏与 Caption 消失，播放不中断；停用播放器时歌词插件先卸载，随后播放器导航项、底栏和托盘菜单消失。重新启用播放器后曲库清空。
 6. 在另一个窗口停用同一个插件，当前窗口无需操作即可释放底栏与播放；在「运行时」点击「重载 Host」后按新 bundle 重新激活。
 
 ## 创建和发布插件

@@ -1,4 +1,9 @@
+packages:
+  - '.'
+  - 'packages/*'
+
 allowBuilds:
   sharp: true
   esbuild: true
+
 engineStrict: true

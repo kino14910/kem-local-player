@@ -100,7 +100,6 @@ export class LocalLibraryService implements LibraryService {
         track.cover && track.coverMime
           ? { mime: track.coverMime, data: track.cover.toString('base64') }
           : undefined,
-      lyrics: track.lyricsJson ? JSON.parse(track.lyricsJson) : [],
     };
   }
 
@@ -227,7 +226,9 @@ export class LocalLibraryService implements LibraryService {
       durationMs: metadata.durationMs,
       cover: metadata.cover,
       coverMime: metadata.coverMime,
-      lyricsJson: JSON.stringify(metadata.lyrics),
+      // The legacy SQLite column remains for schema compatibility; lyrics are
+      // resolved by `local-lyrics` through the public source API, not cached here.
+      lyricsJson: null,
       errorMessage: metadata.errorMessage,
     };
   }

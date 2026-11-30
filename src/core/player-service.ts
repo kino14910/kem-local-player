@@ -1,7 +1,7 @@
 import { parseBlob, selectCover } from 'music-metadata';
 import { WebAudioEngine } from '../audio/engine.ts';
 import type { AudioEngine } from '../audio/types.ts';
-import { parseSyltLyrics, type Lyric } from './sylt.ts';
+import { findSidecar, indexSidecars } from './sidecar.ts';
 import type {
   PlayerCapabilities,
   PlayerEvent,
@@ -9,6 +9,7 @@ import type {
   PlayerEventType,
   PlayerSnapshot,
   PlayerTrack,
+  PlayerTrackSources,
   PlaybackClock,
   PlaybackProgress,
   PlaybackState,
@@ -29,13 +30,24 @@ export interface Track {
   coverMimeType?: string;
   duration: number;
   url: string;
-  lyrics: Lyric[];
   /** Directory that produced this track. */
   directoryId: string;
   /** Path relative to the selected directory, e.g. `Album/01.flac`. */
   relativePath: string;
   sizeBytes: number;
   mtimeMs: number;
+  /**
+   * Original file handle. Internal only: it backs authorized
+   * `LibrarySourceApi` reads and is never exposed through the public API.
+   */
+  file?: File;
+  /** Same-directory `.lrc` discovered at import time, if any. */
+  sidecar?: TrackSidecar;
+}
+
+export interface TrackSidecar {
+  file: File;
+  name: string;
 }
 
 export type MusicDirectoryStatus = 'importing' | 'ready' | 'empty' | 'error';
@@ -220,25 +232,26 @@ export class PlayerService {
   }
 
   getClock(): PlaybackClock {
-    const elapsed =
-      this.state.status === 'playing'
-        ? Math.max(0, (this.now() - this.clockAnchor) / 1000)
-        : 0;
-    const rate = this.state.status === 'playing' ? 1 : 0;
+    const now = this.now();
+    const playing = this.state.status === 'playing';
+    const rate = playing ? 1 : 0;
+    const elapsed = playing ? Math.max(0, (now - this.clockAnchor) / 1000) : 0;
     const track = this.state.tracks[this.state.current];
-    const position = this.clampPosition(this.state.position + elapsed * rate);
     return {
       sessionId: this.sessionId,
       trackId: track?.id ?? null,
       state: this.state.status,
-      positionSeconds: position,
-      anchorMonotonicMs: this.now(),
+      positionSeconds: this.clampPosition(this.state.position + elapsed * rate),
+      anchorMonotonicMs: now,
       rate,
     };
   }
 
   getProgress(): PlaybackProgress {
-    const clock = this.getClock();
+    return this.getProgressFrom(this.getClock());
+  }
+
+  private getProgressFrom(clock: PlaybackClock): PlaybackProgress {
     return {
       position: clock.positionSeconds,
       duration: this.state.duration,
@@ -252,17 +265,46 @@ export class PlayerService {
     };
   }
 
+  /** Public projection of any queued track, by id. */
+  getPublicTrack(trackId: string): PlayerTrack | null {
+    const track = this.state.tracks.find((entry) => entry.id === trackId);
+    return track ? this.toPublicTrack(track) : null;
+  }
+
+  /**
+   * Authorized read handles for a queued track. Empty handles mean the source
+   * does not exist; the caller decides whether that is an error.
+   */
+  getTrackSources(trackId: string): PlayerTrackSources {
+    const track = this.state.tracks.find((entry) => entry.id === trackId);
+    if (!track) return { audio: null, lyricsSidecar: null };
+    return {
+      audio: track.file ? { id: `audio:${track.id}`, kind: 'audio' } : null,
+      lyricsSidecar: track.sidecar
+        ? { id: `lyrics-sidecar:${track.id}`, kind: 'lyrics-sidecar' }
+        : null,
+    };
+  }
+
+  /** Bytes behind a handle; `null` when the track or that source is gone. */
+  resolveSourceBlob(trackId: string, kind: 'audio' | 'lyrics-sidecar'): Blob | null {
+    const track = this.state.tracks.find((entry) => entry.id === trackId);
+    if (!track) return null;
+    return kind === 'audio' ? track.file ?? null : track.sidecar?.file ?? null;
+  }
+
   getSnapshot(): PlayerSnapshot {
+    const clock = this.getClock();
     return {
       sessionId: this.sessionId,
       revision: this.state.revision,
       state: this.state.status,
       currentTrack: this.getCurrentTrack(),
-      progress: this.getProgress(),
-      clock: this.getClock(),
+      progress: this.getProgressFrom(clock),
+      clock,
       volume: this.getVolume(),
       queueRevision: this.state.queueRevision,
-      error: this.state.error,
+      error: this.toPublicError(this.state.error),
     };
   }
 
@@ -637,6 +679,15 @@ export class PlayerService {
       };
     }
 
+    // Pair every imported track with a same-directory `.lrc`. Discovery is
+    // exact-name based and re-runs on refresh, so a sidecar added later is
+    // picked up without disturbing playback identity.
+    const sidecars = indexSidecars(entries);
+    for (const track of imported) {
+      const sidecar = findSidecar(sidecars, track.relativePath);
+      track.sidecar = sidecar ? { file: sidecar.file, name: sidecar.name } : undefined;
+    }
+
     const importedIds = new Set(imported.map((track) => track.id));
     const removed = existing
       ? this.state.tracks.filter(
@@ -721,11 +772,11 @@ export class PlayerService {
             ? parsedDuration
             : 0,
         url: URL.createObjectURL(file),
-        lyrics: parseSyltLyrics(metadata?.common.lyrics),
         directoryId,
         relativePath,
         sizeBytes: file.size,
         mtimeMs: file.lastModified,
+        file,
       } satisfies Track,
       warning,
     };
@@ -820,7 +871,10 @@ export class PlayerService {
   async pause() {
     this.playbackRevision += 1;
     this.wantsPlayback = false;
-    this.commit({ playing: false, status: this.state.current < 0 ? 'idle' : 'paused' });
+    // Freeze the extrapolated position, not the last engine sample: otherwise
+    // the clock jumps backwards by up to one `timeupdate` interval on pause.
+    const position = this.getClock().positionSeconds;
+    this.commit({ playing: false, status: this.state.current < 0 ? 'idle' : 'paused', position });
     this.clockAnchor = this.now();
     this.emit({ type: 'state.changed', state: this.state.status });
     await this.engine?.pause();
@@ -937,25 +991,13 @@ export class PlayerService {
     this.commit({ autoPlayOnImport: enabled });
   }
 
-  currentLyric() {
-    const track = this.state.tracks[this.state.current];
-    if (!track?.lyrics.length) return null;
-    const position = this.getClock().positionSeconds;
-    const line = track.lyrics.find(
-      (lyric, index) =>
-        position >= lyric.time &&
-        (track.lyrics[index + 1]?.time ?? Infinity) > position,
-    );
-    return line?.text ?? null;
-  }
-
   async dispose() {
     this.importRevision += 1;
     this.playbackRevision += 1;
     this.resetting = true;
     this.clearMedia();
     const closing = this.detachEngine();
-    this.sessionId = this.createId();
+    this.startSession();
     this.state = initialState();
     this.clockAnchor = this.now();
     this.resetting = false;
@@ -977,7 +1019,7 @@ export class PlayerService {
     this.clearMedia();
     const closing = this.detachEngine();
     const { volume, muted, lastVolume, fadeEnabled, autoPlayOnImport } = this.state;
-    this.sessionId = this.createId();
+    this.startSession();
     this.state = {
       ...initialState(),
       volume,
@@ -992,6 +1034,12 @@ export class PlayerService {
     this.emit({ type: 'track.changed', track: null, queueRevision: 0 });
     this.emit({ type: 'state.changed', state: 'idle' });
     await closing;
+  }
+
+  /** A new player session: fresh identity and a sequence that restarts. */
+  private startSession() {
+    this.sessionId = this.createId();
+    this.eventSequence = 0;
   }
 
   private ensureEngine() {
@@ -1148,6 +1196,7 @@ export class PlayerService {
     this.eventSequence += 1;
     const value = {
       ...event,
+      ...(event.type === 'error' ? { error: this.toPublicError(event.error) } : {}),
       sessionId: this.sessionId,
       sequence: this.eventSequence,
       emittedAt: Date.now(),
@@ -1177,6 +1226,11 @@ export class PlayerService {
     if (track.cover) URL.revokeObjectURL(track.cover);
   }
 
+  /**
+   * Projection from the internal `Track` to the public shape. Only stable,
+   * display-facing fields cross the boundary: no object URL, no `File`, no
+   * relative path, no internal lyric array.
+   */
   private toPublicTrack(track: Track): PlayerTrack {
     return {
       id: track.id,
@@ -1184,10 +1238,19 @@ export class PlayerService {
       artist: track.artist,
       album: track.album,
       duration: track.duration,
+      // A track carries exactly one artwork; `id` names it without leaking the
+      // blob URL that the renderer uses internally.
       artwork: track.cover
-        ? { id: track.cover, mimeType: track.coverMimeType ?? 'image/*' }
+        ? { id: track.id, mimeType: track.coverMimeType ?? 'image/*' }
         : undefined,
+      // Same id that `librarySource.open()` accepts; absent when the track has
+      // no readable bytes (for example a synthetic or persisted-only entry).
+      source: track.file ? { id: `audio:${track.id}`, kind: 'audio' } : undefined,
     };
+  }
+
+  private toPublicError(error: PlayerState['error']): PlayerSnapshot['error'] {
+    return error ? { code: error.code, message: error.message, fatal: error.fatal } : null;
   }
 }
 

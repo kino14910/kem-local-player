@@ -63,7 +63,7 @@ async function manifest(paths) {
   return entries;
 }
 
-test('directory import is idempotent, reads SYLT lyrics and never changes source files', async (t) => {
+test('directory import is idempotent and never parses lyrics or changes source files', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'kem-library-scan-'));
   const root = join(directory, 'Music');
   const nested = join(root, 'A');
@@ -101,10 +101,7 @@ test('directory import is idempotent, reads SYLT lyrics and never changes source
   assert.equal(tracks[0].artist, '未知歌手');
   assert.equal(tracks[0].status, 'available');
   const detail = await service.getTrack(tracks[0].id);
-  assert.deepEqual(detail?.lyrics, [
-    { time: 0, text: '第一行' },
-    { time: 0, text: '第二行' },
-  ]);
+  assert.equal('lyrics' in detail, false, 'lyrics belong to the lyrics plugin, not the host cache');
   assert.ok(progress.includes('scanning'));
   assert.ok(progress.includes('metadata'));
   assert.ok(progress.includes('writing'));

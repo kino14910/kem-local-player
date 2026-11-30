@@ -1,19 +1,25 @@
-import { get } from 'svelte/store';
 import Icon from './Icon.svelte';
 import PlayerMain from './PlayerMain.svelte';
 import PlayerFooter from './PlayerFooter.svelte';
 import { useDesktop, type DesktopContext } from './sdk/desktop.ts';
 import {
-  player,
-  currentLyric,
   toggle,
   next,
   previous,
   disposePlayer,
 } from './player-store.ts';
+import { playerService } from './core/player-service.ts';
+import { createPlayerApi, registerPlayerApi } from './services/player-api.ts';
+import { createLyricsService, registerLyricsService } from './services/lyrics-service.ts';
+import {
+  createLibrarySourceApi,
+  registerLibrarySourceService,
+} from './services/library-source-api.ts';
 import tailwindStyles from './tailwind.css?inline';
 
 interface ClientContext extends DesktopContext {
+  provide(name: string, value: unknown): unknown;
+  get?(name: string, strict?: boolean): unknown;
   navRail: {
     add(item: { id: string; label: string; icon?: typeof Icon; view: unknown }): () => Promise<void>;
   };
@@ -56,16 +62,23 @@ export default {
       { id: 'next', label: '下一首' },
     ]);
 
-    const updateCaption = () => {
-      const state = get(player);
-      const track = state.tracks[state.current]?.title;
-      const text = track
-        ? `${track} · ${currentLyric() ?? (state.playing ? '播放中' : '已暂停')}`
-        : null;
-      // The desktop scope may close while a caption update is in flight.
-      void desktop.caption(text).catch(() => {});
-    };
-    const unsubscribe = player.subscribe(updateCaption);
-    ctx.effect(() => () => unsubscribe());
+    // The desktop scope stays open for the tray menu only. The lyric overlay
+    // belongs to `local-lyrics`, which owns its own caption scope.
+    // Published last so that Cordis tears them down first on unload, in reverse
+    // order: librarySource → lyrics → player. Consumers lose the APIs before
+    // the player state and media are disposed.
+    const playerApi = createPlayerApi(playerService);
+    registerPlayerApi(ctx, playerApi);
+
+    // No provider is registered here: parsing and lyrics UI belong to the
+    // independent `local-lyrics` plugin. `lyrics` stays as the shared service.
+    registerLyricsService(ctx, createLyricsService({ player: playerApi.api }));
+
+    registerLibrarySourceService(
+      ctx,
+      createLibrarySourceApi({
+        resolve: (trackId, kind) => playerService.resolveSourceBlob(trackId, kind),
+      }),
+    );
   },
 };

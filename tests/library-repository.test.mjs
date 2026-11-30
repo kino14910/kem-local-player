@@ -85,7 +85,7 @@ test('repository persists sources, tracks, queue order and settings idempotently
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM playlists').get().count, 1);
 });
 
-test('migration replaces the legacy LRC path with cached SYLT lyrics', () => {
+test('migration replaces the legacy LRC path with the compatibility lyrics column', () => {
   const db = openLibraryDatabase(':memory:');
   try {
     const repository = new LibraryRepository(db);

@@ -1,7 +1,5 @@
 import { parseFile, selectCover } from 'music-metadata';
 import { basename, extname } from 'node:path';
-import { parseSyltLyrics } from '../../src/core/sylt.ts';
-import type { LyricLine } from '../../src/shared/library-protocol.ts';
 
 export interface TrackMetadata {
   title: string;
@@ -9,7 +7,6 @@ export interface TrackMetadata {
   artistNames: string[];
   albumTitle: string;
   durationMs: number;
-  lyrics: LyricLine[];
   cover: Buffer | null;
   coverMime: string | null;
   errorMessage: string | null;
@@ -46,7 +43,6 @@ export async function readTrackMetadata(filePath: string): Promise<TrackMetadata
       artistNames,
       albumTitle,
       durationMs,
-      lyrics: parseSyltLyrics(common.lyrics),
       cover: picture?.data.byteLength ? Buffer.from(picture.data) : null,
       coverMime: picture?.data.byteLength ? picture.format : null,
       errorMessage: null,
@@ -58,7 +54,6 @@ export async function readTrackMetadata(filePath: string): Promise<TrackMetadata
       artistNames: [],
       albumTitle: '',
       durationMs: 0,
-      lyrics: [],
       cover: null,
       coverMime: null,
       errorMessage: error instanceof Error ? error.message : String(error),

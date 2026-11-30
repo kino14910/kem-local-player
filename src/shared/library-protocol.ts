@@ -1,10 +1,5 @@
 export type TrackStatus = 'available' | 'missing' | 'error';
 
-export interface LyricLine {
-  time: number;
-  text: string;
-}
-
 export interface TrackSummary {
   id: number;
   name: string;
@@ -20,7 +15,6 @@ export interface TrackDetail extends TrackSummary {
     mime: string;
     data: string;
   };
-  lyrics: LyricLine[];
 }
 
 export type ImportPhase =

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PlayerService } from '../src/core/player-service.ts';
-import { createPlayerApi } from '../src/services/player-facade.ts';
+import { createPlayerApi } from '../src/services/player-api.ts';
 
 function fakeEngine() {
   const listeners = new Set();
@@ -253,7 +253,7 @@ test('player facade returns public snapshots without exposing the audio engine',
     createAudioEngine: () => fakeEngine(),
   });
   hydrate(service, [track('one')]);
-  const api = createPlayerApi(service);
+  const { api } = createPlayerApi(service);
 
   const snapshot = await api.getSnapshot();
   assert.equal(api.version, 1);

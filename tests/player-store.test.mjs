@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import { get } from 'svelte/store';
 import { id3Frame, syltFrame, synchsafe } from './sylt-fixture.mjs';
 import {
-  currentLyric,
   disposePlayer,
   next,
   observeHostBoot,
@@ -224,7 +223,7 @@ function track(id, duration = 120) {
   };
 }
 
-test('folder import filters files, sorts by relative path and reads SYLT lyrics instead of LRC', async (t) => {
+test('folder import filters files, sorts by relative path and discovers sidecars', async (t) => {
   installAudio(t);
   const revoked = [];
   const created = [];
@@ -275,16 +274,14 @@ test('folder import filters files, sorts by relative path and reads SYLT lyrics 
     assert.equal(state.tracks[1].album, '');
     assert.equal(state.tracks[1].cover, undefined);
     assert.equal(state.tracks[1].duration, 0);
-    assert.deepEqual(state.tracks[0].lyrics, [
-      { time: 1, text: '第一行' },
-      { time: 2.5, text: '第二行' },
-    ]);
-    assert.deepEqual(state.tracks[1].lyrics, []);
-    assert.deepEqual(state.tracks[2].lyrics, []);
+    assert.equal('lyrics' in state.tracks[0], false, 'the player no longer parses lyrics');
+    // `A/01.lrc` must not attach to `B/01.flac` despite the identical base name.
+    assert.equal(state.tracks[0].sidecar?.name, '02.LRC');
+    assert.equal(state.tracks[2].sidecar, undefined);
+    assert.equal(state.tracks[1].sidecar, undefined);
     assert.equal(state.current, 0);
     assert.equal(state.playing, true);
     await seek(1);
-    assert.equal(currentLyric(), '第一行');
     assert.equal(new Set(state.tracks.map((track) => track.id)).size, state.tracks.length);
     assert.ok(state.tracks.every((track) => typeof track.id === 'string' && track.id.length > 0));
     await disposePlayer();
@@ -300,6 +297,27 @@ test('folder import filters files, sorts by relative path and reads SYLT lyrics 
     'blob:Music/A/03.opus',
     'blob:Music/B/01.flac',
   ]);
+});
+
+test('a rescan keeps the track identity and picks up a new sidecar', async (t) => {
+  installAudio(t);
+  const relative = (path, content = '') => {
+    const value = new File([content], path.slice(path.lastIndexOf('/') + 1));
+    Object.defineProperty(value, 'webkitRelativePath', { value: path });
+    return value;
+  };
+  // The same File instance keeps size/mtime, so the rescan reuses the track.
+  const audio = wavFile('Music/A/01.WAV', { title: 'One', artist: 'A' });
+
+  await selectFolder([audio]);
+  const before = get(player).tracks[0];
+  assert.equal(before.sidecar, undefined);
+
+  await selectFolder([audio, relative('Music/A/01.lrc', '[00:01.00]sidecar')]);
+  const after = get(player).tracks[0];
+  assert.equal(after.id, before.id, 'the audio file keeps its identity and source handle');
+  assert.equal(after.sidecar?.name, '01.lrc');
+  assert.equal('lyrics' in after, false, 'the sidecar is discovered, never parsed by the player');
 });
 
 test('metadata duration drives the progress range and seek bounds', async (t) => {

@@ -1,7 +1,6 @@
 <script lang="ts">
   import {
     player,
-    currentLyric,
     toggle,
     next,
     previous,
@@ -75,7 +74,7 @@
           {track?.title || '未在播放'}
         </p>
         <p class="subtitle">
-          {track ? (currentLyric() ?? ($player.playing ? '播放中' : '已暂停')) : '选择音乐开始播放'}
+          {track ? ($player.playing ? '播放中' : '已暂停') : '选择音乐开始播放'}
         </p>
       </div>
     </div>

@@ -200,9 +200,11 @@ test('ships a native ESM entry and a reachable chunk under the client publish ro
   await visit(entry);
   assert.ok(visited.size > 1, 'Expected the entry to load a separate JS chunk');
   assert.deepEqual(visited, files, 'Every emitted JS file must be reachable from the entry');
-  for (const id of ['svelte/internal/client', 'svelte/internal/disclose-version', 'svelte/store']) {
+  for (const id of ['svelte/internal/client', 'svelte/internal/disclose-version']) {
     assert.ok(bare.has(id), `Expected shared external: ${id}`);
   }
+  // `svelte/store` is only an external when a contribution imports it directly.
+  assert.equal(bare.has('svelte/store'), false, 'the player store is bundled, not shared');
 
   // --conditions=browser selects the same Svelte client exports as the renderer.
   const { default: plugin } = await import(entry.href);
@@ -232,10 +234,18 @@ test('registers the nav page, footer and desktop scope on one plugin fiber', asy
     },
   };
   // Cordis executes an effect immediately and keeps its disposer for fiber unload.
+  const provided = new Map();
   const ctx = {
     effect(setup) {
       effects.push(setup());
       return async () => {};
+    },
+    provide(name, value) {
+      provided.set(name, value);
+      return () => provided.delete(name);
+    },
+    get(name, strict = true) {
+      return strict || provided.has(name) ? provided.get(name) : undefined;
     },
     navRail: {
       add(item) {
@@ -281,12 +291,46 @@ test('registers the nav page, footer and desktop scope on one plugin fiber', asy
     events.filter(([type]) => type === 'menu'),
     [['menu', scope, ['previous', 'toggle', 'next']]],
   );
-  const captions = events.filter(([type]) => type === 'caption');
-  assert.ok(captions.length > 0);
-  assert.ok(captions.every(([, key, text]) => key === scope && text === null));
+  // The player keeps its desktop scope for the tray menu only; lyric captions
+  // belong to the independent `local-lyrics` plugin now.
+  assert.deepEqual(events.filter(([type]) => type === 'caption'), []);
   assert.equal(typeof listener, 'function');
 
-  for (const cleanup of effects) await cleanup();
+  // The player, lyrics and source services are published from the same fiber
+  // as the UI.
+  const playerApi = provided.get('player');
+  assert.ok(playerApi, 'the player service must be provided');
+  assert.equal(playerApi.version, 1);
+  const snapshot = await playerApi.getSnapshot();
+  assert.equal(snapshot.state, 'idle');
+  assert.equal(snapshot.currentTrack, null);
+  assert.equal(snapshot.clock.trackId, null);
+
+  const lyricsApi = provided.get('lyrics');
+  assert.equal(typeof lyricsApi.getForTrack, 'function');
+  assert.equal(await lyricsApi.getForTrack({ trackId: 'missing' }).catch((error) => error.code), 'NOT_FOUND');
+
+  const sourceApi = provided.get('librarySource');
+  assert.equal(typeof sourceApi.open, 'function');
+  assert.equal(
+    await sourceApi.open({ id: 'audio:missing', kind: 'audio' }).catch((error) => error.code),
+    'NOT_FOUND',
+  );
+
+  // Cordis disposes in reverse registration order; mirror that here so the
+  // teardown order the plugin relies on is actually exercised.
+  for (const cleanup of [...effects].reverse()) await cleanup();
   assert.ok(events.some(([type, key]) => type === 'close' && key === scope));
   assert.ok(events.some(([type]) => type === 'unsubscribe'));
+  for (const [name, api] of [
+    ['player', playerApi],
+    ['lyrics', lyricsApi],
+    ['librarySource', sourceApi],
+  ]) {
+    await assert.rejects(
+      name === 'player' ? api.getSnapshot() : name === 'lyrics' ? api.getForTrack({ trackId: 'x' }) : api.open({ id: 'audio:x', kind: 'audio' }),
+      (error) => error.code === 'PLUGIN_INACTIVE',
+      `${name} must not serve a disposed player`,
+    );
+  }
 });

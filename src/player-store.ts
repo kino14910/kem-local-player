@@ -1,5 +1,4 @@
 import { playerService } from './core/player-service.ts';
-import type { Lyric } from './core/sylt.ts';
 import type {
   DirectoryImportResult,
   MusicDirectory,
@@ -10,7 +9,6 @@ import type {
 
 export type {
   DirectoryImportResult,
-  Lyric,
   MusicDirectory,
   MusicDirectoryStatus,
   PlayerState,
@@ -99,8 +97,4 @@ export function setFadeEnabled(enabled: boolean) {
 
 export function setAutoPlayOnImport(enabled: boolean) {
   playerService.setAutoPlayOnImport(enabled);
-}
-
-export function currentLyric() {
-  return playerService.currentLyric();
 }
