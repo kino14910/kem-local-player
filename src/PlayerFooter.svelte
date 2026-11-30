@@ -9,9 +9,10 @@
     setVolume,
     setMuted,
     setFadeEnabled,
+    setAutoPlayOnImport,
     observeHostBoot,
   } from './player-store.ts';
-  import { readFadeEnabled } from './sdk/settings.ts';
+  import { readAutoPlayOnImport, readFadeEnabled } from './sdk/settings.ts';
   import type { RuntimeSnapshot } from './shared/protocol.ts';
   import Icon from './Icon.svelte';
 
@@ -20,6 +21,7 @@
   function syncHostBoot() {
     observeHostBoot(snapshot?.bootId);
     setFadeEnabled(readFadeEnabled(snapshot));
+    setAutoPlayOnImport(readAutoPlayOnImport(snapshot));
   }
 
   $effect(syncHostBoot);

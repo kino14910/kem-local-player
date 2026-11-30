@@ -34,6 +34,12 @@
 				"default": true,
 				"title": "淡入淡出",
 				"description": "切歌、暂停与继续播放时平滑过渡音量"
+			},
+			"local-player.autoPlayOnImport": {
+				"type": "boolean",
+				"default": false,
+				"title": "导入后自动播放",
+				"description": "导入音乐目录后是否自动开始播放"
 			}
 		}
 	},

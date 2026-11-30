@@ -51,6 +51,21 @@ test('declares the fade switch for the KEM settings page', async () => {
   assert.doesNotMatch(playerPage, /playback-settings-title|fade-label|setFadeEnabled/);
 });
 
+test('declares the import autoplay switch for the KEM settings page', async () => {
+  const key = 'local-player.autoPlayOnImport';
+  assert.deepEqual(manifest.kem.configuration?.[key], {
+    type: 'boolean',
+    default: false,
+    title: '导入后自动播放',
+    description: '导入音乐目录后是否自动开始播放',
+  });
+
+  const code = (await Promise.all(
+    (await listClientFiles(root)).map((file) => readFile(new URL(file), 'utf8')),
+  )).join('\n');
+  assert.match(code, /local-player\.autoPlayOnImport/);
+});
+
 test('reads the effective fade setting from the plugin Host snapshot', async () => {
   const { get } = await import('svelte/store');
   const { readFadeEnabled } = await import('../src/sdk/settings.ts');
@@ -89,17 +104,35 @@ test('bundles segmented control styles for the offline renderer', async () => {
 
 test('keeps current track highlighting reactive in both library views', async () => {
   const playerPage = await readFile(new URL('../src/PlayerMain.svelte', import.meta.url), 'utf8');
+  const playlistView = await readFile(new URL('../src/PlaylistView.svelte', import.meta.url), 'utf8');
   const albumsPage = await readFile(new URL('../src/AlbumsView.svelte', import.meta.url), 'utf8');
 
-  assert.ok(playerPage.includes('{const current = $derived(index === $player.current)}'));
-  assert.ok(playerPage.includes("{ current }]"));
-  assert.ok(playerPage.includes('<PlayingIndicator playing={$player.playing} />'));
-  assert.match(playerPage, /\.track-row\.current\s*\{[^}]*background-color:/s);
+  // The playlist moved into its own component; the page only wires props through.
+  assert.ok(playerPage.includes('<PlaylistView'));
+  assert.ok(playerPage.includes('tracks={$player.tracks}'));
+  assert.ok(playerPage.includes('current={$player.current}'));
+  assert.ok(playerPage.includes('playing={$player.playing}'));
+  assert.ok(playerPage.includes('{searchQuery}'));
+  assert.ok(!playerPage.includes('<table'), 'no table markup is left in the page');
+
+  assert.match(playlistView, /let currentTrackId = \$derived\(tracks\[current\]\?\.id/);
+  assert.ok(playlistView.includes('<PlayingIndicator {playing} />'));
+  assert.ok(playlistView.includes('class:current={isCurrent}'));
+  assert.match(playlistView, /\.data-row\.current\s*\{[^}]*background-color:/s);
+  assert.doesNotMatch(playlistView, /\$player/, 'the view must read the store through props only');
 
   assert.ok(albumsPage.includes('{const currentTrack = $derived(index === current)}'));
   assert.ok(albumsPage.includes('{ current: currentTrack }]'));
   assert.ok(albumsPage.includes('<PlayingIndicator {playing} />'));
   assert.match(albumsPage, /\.album-track\.current\s*\{[^}]*background:/s);
+});
+
+test('the page hands search to the extracted components', async () => {
+  const playerPage = await readFile(new URL('../src/PlayerMain.svelte', import.meta.url), 'utf8');
+
+  assert.ok(playerPage.includes("import PlaylistSearch from './PlaylistSearch.svelte'"));
+  assert.match(playerPage, /<PlaylistSearch[\s\S]*?onValueChange=/);
+  assert.doesNotMatch(playerPage, /searchTracks|toLowerCase\(\)/, 'filtering belongs to PlaylistView');
 });
 
 test('inherits the host theme without injecting global Skeleton tokens', async () => {

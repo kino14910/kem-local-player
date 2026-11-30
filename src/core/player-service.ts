@@ -30,10 +30,66 @@ export interface Track {
   duration: number;
   url: string;
   lyrics: Lyric[];
+  /** Directory that produced this track. */
+  directoryId: string;
+  /** Path relative to the selected directory, e.g. `Album/01.flac`. */
+  relativePath: string;
+  sizeBytes: number;
+  mtimeMs: number;
+}
+
+export type MusicDirectoryStatus = 'importing' | 'ready' | 'empty' | 'error';
+
+export interface MusicDirectoryProgress {
+  processed: number;
+  total: number;
+}
+
+/**
+ * A directory the user granted through the KEM directory picker. The renderer
+ * only receives `File` objects, so `path` is the relative root name rather than
+ * an absolute filesystem path.
+ */
+export interface MusicDirectory {
+  id: string;
+  name: string;
+  path: string;
+  /** Normalized identity used to detect the same directory being added twice. */
+  pathKey: string;
+  /** Fingerprint of file paths, sizes and mtimes at import time. */
+  signature: string;
+  trackCount: number;
+  status: MusicDirectoryStatus;
+  progress?: MusicDirectoryProgress;
+  error?: string;
+  warningCount: number;
+  addedAt: number;
+  updatedAt: number;
+}
+
+export type DirectoryImportStatus =
+  | 'added'
+  | 'refreshed'
+  | 'duplicate'
+  | 'empty'
+  | 'cancelled'
+  | 'error';
+
+export interface DirectoryImportResult {
+  status: DirectoryImportStatus;
+  directoryId: string;
+  name: string;
+  path: string;
+  trackCount: number;
+  added: number;
+  removed: number;
+  warningCount: number;
+  message: string;
 }
 
 export interface PlayerState {
   tracks: Track[];
+  musicDirectories: MusicDirectory[];
   current: number;
   playing: boolean;
   status: PlaybackState;
@@ -43,6 +99,8 @@ export interface PlayerState {
   muted: boolean;
   lastVolume: number;
   fadeEnabled: boolean;
+  /** Mirrors the KEM `local-player.autoPlayOnImport` configuration entry. */
+  autoPlayOnImport: boolean;
   queueRevision: number;
   revision: number;
   error: { code: string; message: string; fatal: boolean } | null;
@@ -72,6 +130,7 @@ function defaultCreateId() {
 function initialState(): PlayerState {
   return {
     tracks: [],
+    musicDirectories: [],
     current: -1,
     playing: false,
     status: 'idle',
@@ -81,6 +140,7 @@ function initialState(): PlayerState {
     muted: false,
     lastVolume: 0.8,
     fadeEnabled: true,
+    autoPlayOnImport: false,
     queueRevision: 0,
     revision: 0,
     error: null,
@@ -275,44 +335,12 @@ export class PlayerService {
 
     remove: async (input: { trackIds: readonly string[] }): Promise<void> => {
       const removed = new Set(input.trackIds);
-      const previousTracks = this.state.tracks;
-      const currentTrack = previousTracks[this.state.current];
-      const removesCurrent = !!currentTrack && removed.has(currentTrack.id);
-      const tracks = this.state.tracks.filter((track) => !removed.has(track.id));
-      if (tracks.length === this.state.tracks.length) return;
-      this.playbackQueue = removesCurrent
-        ? []
-        : this.playbackQueue.filter((id) => !removed.has(id));
-
-      let current = this.state.current;
-      let patch: Partial<PlayerState> = { tracks };
-      if (removesCurrent) {
-        void this.engine?.pause();
-        this.wantsPlayback = false;
-        current = Math.min(this.state.current, tracks.length - 1);
-        patch = {
-          ...patch,
-          current,
-          playing: false,
-          status: tracks.length ? 'stopped' : 'idle',
-          position: 0,
-          duration: tracks[current]?.duration ?? 0,
-          error: null,
-        };
-      } else if (currentTrack) {
-        current = tracks.findIndex((track) => track.id === currentTrack.id);
-        patch.current = current;
-      }
-
-      this.commit(patch);
-      for (const track of previousTracks) {
-        if (removed.has(track.id)) this.revokeTrack(track);
-      }
-      this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
-      if (removesCurrent) {
-        this.emit({ type: 'track.changed', track: this.getCurrentTrack(), queueRevision: this.state.queueRevision });
-        this.emit({ type: 'state.changed', state: this.state.status });
-      }
+      const removedTracks = this.state.tracks.filter((track) => removed.has(track.id));
+      if (!removedTracks.length) return;
+      this.commitTrackChange(
+        this.state.tracks.filter((track) => !removed.has(track.id)),
+        removedTracks,
+      );
     },
 
     move: async (input: { trackId: string; toIndex: number }): Promise<void> => {
@@ -361,59 +389,363 @@ export class PlayerService {
     },
   };
 
+  /** Legacy alias for {@link addMusicDirectory}; autoplay follows the KEM setting. */
   async selectFolder(files: FileList | File[]) {
-    const items = Array.from(files);
-    const audioFiles = items
-      .filter((file) => /\.(mp3|m4a|aac|ogg|opus|wav|flac|webm)$/i.test(file.name))
-      .sort((a, b) => relativePath(a).localeCompare(relativePath(b)));
-    if (!audioFiles.length) return;
+    await this.addMusicDirectory(files);
+  }
 
-    const revision = ++this.importRevision;
-    const tracks = await Promise.all(
-      audioFiles.map(async (file) => {
-        const metadata = await parseBlob(file, { duration: true }).catch(() => undefined);
-        const parsedDuration = metadata?.format.duration;
-        const picture = selectCover(
-          metadata?.common.picture?.filter((entry) => /^image\//i.test(entry.format)),
-        );
-        const cover = picture?.data.byteLength
-          ? URL.createObjectURL(new Blob([new Uint8Array(picture.data)], { type: picture.format }))
-          : undefined;
-        return {
-          id: this.createId(),
-          name: file.name,
-          title:
-            metadata?.common.title?.trim() ||
-            file.name.replace(/\.[^.]+$/, '') ||
-            file.name,
-          artist:
-            metadata?.common.artist?.trim() ||
-            metadata?.common.artists?.map((value) => value.trim()).filter(Boolean).join('、') ||
-            '未知歌手',
-          album: metadata?.common.album?.trim() || '',
-          cover,
-          coverMimeType: picture?.format,
-          duration:
-            typeof parsedDuration === 'number' && Number.isFinite(parsedDuration)
-              ? parsedDuration
-              : 0,
-          url: URL.createObjectURL(file),
-          lyrics: parseSyltLyrics(metadata?.common.lyrics),
-        } satisfies Track;
-      }),
-    );
-
-    if (revision !== this.importRevision) {
-      for (const track of tracks) this.revokeTrack(track);
-      return;
+  /**
+   * Imports every directory contained in `files`. Duplicate selections are
+   * detected by root name plus a content fingerprint; re-selecting a directory
+   * whose contents changed refreshes its tracks in place instead of duplicating
+   * them. Nothing here touches the filesystem beyond reading the picked files.
+   *
+   * Importing only fills the library; whether playback starts afterwards is
+   * decided by the user's `local-player.autoPlayOnImport` setting.
+   */
+  async addMusicDirectory(files: FileList | File[]): Promise<DirectoryImportResult[]> {
+    const entries = collectDirectoryEntries(files);
+    if (!entries.length) {
+      return [
+        {
+          status: 'empty',
+          directoryId: '',
+          name: '',
+          path: '',
+          trackCount: 0,
+          added: 0,
+          removed: 0,
+          warningCount: 0,
+          message: '没有读取到文件，目录可能为空或没有访问权限。',
+        },
+      ];
     }
 
-    this.commit({
-      tracks: [...this.state.tracks, ...tracks],
-      current: this.state.current < 0 ? 0 : this.state.current,
+    const results: DirectoryImportResult[] = [];
+    for (const group of groupDirectoryEntries(entries)) {
+      results.push(await this.importDirectory(group));
+    }
+    return results;
+  }
+
+  /** Removes a directory and its tracks from the library only; files stay on disk. */
+  async removeMusicDirectory(id: string): Promise<void> {
+    const directory = this.state.musicDirectories.find((entry) => entry.id === id);
+    if (!directory) return;
+    const removed = this.state.tracks.filter((track) => track.directoryId === id);
+    this.commitTrackChange(
+      this.state.tracks.filter((track) => track.directoryId !== id),
+      removed,
+      { musicDirectories: this.state.musicDirectories.filter((entry) => entry.id !== id) },
+    );
+  }
+
+  private async importDirectory(entries: DirectoryEntry[]): Promise<DirectoryImportResult> {
+    const { rootName, rootKey } = entries[0];
+    const signature = directorySignature(entries);
+    const existing = this.state.musicDirectories.find((entry) => entry.pathKey === rootKey);
+    const now = Date.now();
+
+    if (existing?.status === 'importing') {
+      return {
+        status: 'duplicate',
+        directoryId: existing.id,
+        name: existing.name,
+        path: existing.path,
+        trackCount: existing.trackCount,
+        added: 0,
+        removed: 0,
+        warningCount: existing.warningCount,
+        message: `「${existing.name}」正在导入，请稍候。`,
+      };
+    }
+
+    if (existing && existing.signature === signature && existing.status !== 'error') {
+      return {
+        status: 'duplicate',
+        directoryId: existing.id,
+        name: existing.name,
+        path: existing.path,
+        trackCount: existing.trackCount,
+        added: 0,
+        removed: 0,
+        warningCount: existing.warningCount,
+        message: `「${existing.name}」已在音乐库中。`,
+      };
+    }
+
+    const audioEntries = entries
+      .filter((entry) => AUDIO_FILE.test(entry.file.name))
+      .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+    const directoryId = existing?.id ?? this.createId();
+    const directory: MusicDirectory = {
+      id: directoryId,
+      name: rootName,
+      path: rootName,
+      pathKey: rootKey,
+      signature,
+      trackCount: existing?.trackCount ?? 0,
+      status: 'importing',
+      progress: { processed: 0, total: audioEntries.length },
+      warningCount: 0,
+      addedAt: existing?.addedAt ?? now,
+      updatedAt: now,
+    };
+    this.commit({ musicDirectories: replaceDirectory(this.state.musicDirectories, directory) });
+
+    if (!audioEntries.length) {
+      const removed = this.state.tracks.filter((track) => track.directoryId === directoryId);
+      this.commitTrackChange(
+        this.state.tracks.filter((track) => track.directoryId !== directoryId),
+        removed,
+        {
+          musicDirectories: replaceDirectory(this.state.musicDirectories, {
+            ...directory,
+            trackCount: 0,
+            status: 'empty',
+            progress: undefined,
+            updatedAt: Date.now(),
+          }),
+        },
+      );
+      return {
+        status: 'empty',
+        directoryId,
+        name: rootName,
+        path: rootName,
+        trackCount: 0,
+        added: 0,
+        removed: removed.length,
+        warningCount: 0,
+        message: `「${rootName}」中没有受支持的音频文件。`,
+      };
+    }
+
+    const reusable = new Map<string, Track>();
+    if (existing) {
+      for (const track of this.state.tracks) {
+        if (track.directoryId === directoryId) reusable.set(track.relativePath, track);
+      }
+    }
+
+    const revision = this.importRevision;
+    const imported: Track[] = [];
+    const fresh: Track[] = [];
+    let warningCount = 0;
+
+    try {
+      for (let offset = 0; offset < audioEntries.length; offset += IMPORT_CHUNK_SIZE) {
+        // A host restart or dispose resets the library; stop writing progress into it.
+        if (revision !== this.importRevision) break;
+        const chunk = audioEntries.slice(offset, offset + IMPORT_CHUNK_SIZE);
+        const batch = await Promise.all(
+          chunk.map(async (entry) => {
+            const previous = reusable.get(entry.relativePath);
+            if (
+              previous &&
+              previous.sizeBytes === entry.file.size &&
+              previous.mtimeMs === entry.file.lastModified
+            ) {
+              return { track: previous, reused: true, warning: undefined };
+            }
+            const created = await this.createTrack(entry.file, entry.relativePath, directoryId);
+            return { ...created, reused: false };
+          }),
+        );
+        for (const item of batch) {
+          imported.push(item.track);
+          if (item.reused) continue;
+          fresh.push(item.track);
+          if (item.warning) warningCount += 1;
+        }
+        if (revision !== this.importRevision) {
+          for (const track of fresh) this.revokeTrack(track);
+          return {
+            status: 'cancelled',
+            directoryId,
+            name: rootName,
+            path: rootName,
+            trackCount: 0,
+            added: 0,
+            removed: 0,
+            warningCount: 0,
+            message: `「${rootName}」的导入已取消。`,
+          };
+        }
+        this.commit({
+          musicDirectories: replaceDirectory(this.state.musicDirectories, {
+            ...directory,
+            progress: { processed: imported.length, total: audioEntries.length },
+            warningCount,
+          }),
+        });
+      }
+    } catch (error) {
+      for (const track of fresh) this.revokeTrack(track);
+      const message = describeError(error);
+      this.commit({
+        musicDirectories: replaceDirectory(this.state.musicDirectories, {
+          ...directory,
+          trackCount: existing?.trackCount ?? 0,
+          status: 'error',
+          progress: undefined,
+          error: message,
+          updatedAt: Date.now(),
+        }),
+      });
+      return {
+        status: 'error',
+        directoryId,
+        name: rootName,
+        path: rootName,
+        trackCount: existing?.trackCount ?? 0,
+        added: 0,
+        removed: 0,
+        warningCount: 0,
+        message: `无法读取「${rootName}」：${message}`,
+      };
+    }
+
+    if (revision !== this.importRevision) {
+      for (const track of fresh) this.revokeTrack(track);
+      return {
+        status: 'cancelled',
+        directoryId,
+        name: rootName,
+        path: rootName,
+        trackCount: 0,
+        added: 0,
+        removed: 0,
+        warningCount: 0,
+        message: `「${rootName}」的导入已取消。`,
+      };
+    }
+
+    // The directory may have been removed from the dialog while it was importing.
+    if (!this.state.musicDirectories.some((entry) => entry.id === directoryId)) {
+      for (const track of fresh) this.revokeTrack(track);
+      return {
+        status: 'cancelled',
+        directoryId,
+        name: rootName,
+        path: rootName,
+        trackCount: 0,
+        added: 0,
+        removed: 0,
+        warningCount: 0,
+        message: `「${rootName}」的导入已取消。`,
+      };
+    }
+
+    const importedIds = new Set(imported.map((track) => track.id));
+    const removed = existing
+      ? this.state.tracks.filter(
+          (track) => track.directoryId === directoryId && !importedIds.has(track.id),
+        )
+      : [];
+    const kept = this.state.tracks.filter((track) => track.directoryId !== directoryId);
+    const firstIndex = this.state.tracks.findIndex((track) => track.directoryId === directoryId);
+    const insertAt = firstIndex < 0 ? kept.length : Math.min(firstIndex, kept.length);
+    const nextTracks = [...kept.slice(0, insertAt), ...imported, ...kept.slice(insertAt)];
+    const previousPaths = new Set(reusable.keys());
+    const added = imported.filter((track) => !previousPaths.has(track.relativePath)).length;
+
+    this.commitTrackChange(nextTracks, removed, {
+      musicDirectories: replaceDirectory(this.state.musicDirectories, {
+        ...directory,
+        trackCount: imported.length,
+        status: 'ready',
+        progress: undefined,
+        error: undefined,
+        warningCount,
+        updatedAt: Date.now(),
+      }),
     });
-    this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
-    await this.playAt(this.state.current);
+
+    if (imported.length) await this.autoPlayImport(imported[0].id);
+
+    const detail = existing
+      ? added || removed.length
+        ? `新增 ${added} 首，移除 ${removed.length} 首，现共 ${imported.length} 首。`
+        : `已重新扫描，共 ${imported.length} 首。`
+      : `已添加 ${added} 首。`;
+    return {
+      status: existing ? 'refreshed' : 'added',
+      directoryId,
+      name: rootName,
+      path: rootName,
+      trackCount: imported.length,
+      added,
+      removed: removed.length,
+      warningCount,
+      message: `${existing ? '已更新' : '已添加'}「${rootName}」：${detail}${
+        warningCount ? ` ${warningCount} 个文件读取异常，已按文件名回退。` : ''
+      }`,
+    };
+  }
+
+  private async createTrack(
+    file: File,
+    relativePath: string,
+    directoryId: string,
+  ): Promise<{ track: Track; warning?: string }> {
+    let warning: string | undefined;
+    const metadata = await parseBlob(file, { duration: true }).catch((error: unknown) => {
+      warning = describeError(error);
+      return undefined;
+    });
+    const parsedDuration = metadata?.format.duration;
+    const picture = selectCover(
+      metadata?.common.picture?.filter((entry) => /^image\//i.test(entry.format)),
+    );
+    const cover = picture?.data.byteLength
+      ? URL.createObjectURL(new Blob([new Uint8Array(picture.data)], { type: picture.format }))
+      : undefined;
+    return {
+      track: {
+        id: this.createId(),
+        name: file.name,
+        title:
+          metadata?.common.title?.trim() ||
+          file.name.replace(/\.[^.]+$/, '') ||
+          file.name,
+        artist:
+          metadata?.common.artist?.trim() ||
+          metadata?.common.artists?.map((value) => value.trim()).filter(Boolean).join('、') ||
+          '未知歌手',
+        album: metadata?.common.album?.trim() || '',
+        cover,
+        coverMimeType: picture?.format,
+        duration:
+          typeof parsedDuration === 'number' && Number.isFinite(parsedDuration)
+            ? parsedDuration
+            : 0,
+        url: URL.createObjectURL(file),
+        lyrics: parseSyltLyrics(metadata?.common.lyrics),
+        directoryId,
+        relativePath,
+        sizeBytes: file.size,
+        mtimeMs: file.lastModified,
+      } satisfies Track,
+      warning,
+    };
+  }
+
+  /**
+   * Starts the freshly imported batch, and only when the user asked for it.
+   *
+   * Autoplay is opt-in through `local-player.autoPlayOnImport` and requires an
+   * idle player. Anything the user already owns — playing, loading, buffering,
+   * paused, stopped or failed playback — is left untouched, so an import never
+   * restarts a parked track and a replayed import event cannot stack a second
+   * start (the first start moves the state out of `idle`).
+   */
+  private async autoPlayImport(trackId: string) {
+    if (!this.state.autoPlayOnImport) return;
+    if (this.state.status !== 'idle') return;
+    const index = this.state.tracks.findIndex((track) => track.id === trackId);
+    if (index < 0) return;
+    await this.playAt(index);
   }
 
   async playAt(index: number) {
@@ -600,6 +932,11 @@ export class PlayerService {
     this.engine?.setFadeEnabled(enabled);
   }
 
+  setAutoPlayOnImport(enabled: boolean) {
+    if (this.state.autoPlayOnImport === enabled) return;
+    this.commit({ autoPlayOnImport: enabled });
+  }
+
   currentLyric() {
     const track = this.state.tracks[this.state.current];
     if (!track?.lyrics.length) return null;
@@ -639,7 +976,7 @@ export class PlayerService {
     this.resetting = true;
     this.clearMedia();
     const closing = this.detachEngine();
-    const { volume, muted, lastVolume, fadeEnabled } = this.state;
+    const { volume, muted, lastVolume, fadeEnabled, autoPlayOnImport } = this.state;
     this.sessionId = this.createId();
     this.state = {
       ...initialState(),
@@ -647,6 +984,7 @@ export class PlayerService {
       muted,
       lastVolume,
       fadeEnabled,
+      autoPlayOnImport,
     };
     this.clockAnchor = this.now();
     this.resetting = false;
@@ -754,6 +1092,54 @@ export class PlayerService {
     this.notifyState();
   }
 
+  /**
+   * Swaps the queue for `nextTracks`, keeping the playing track selected by id
+   * and stopping playback only when that track is part of `removed`.
+   */
+  private commitTrackChange(
+    nextTracks: Track[],
+    removed: readonly Track[],
+    extra: Partial<PlayerState> = {},
+  ) {
+    const currentTrack = this.state.tracks[this.state.current];
+    const removedIds = new Set(removed.map((track) => track.id));
+    const removesCurrent = !!currentTrack && removedIds.has(currentTrack.id);
+    let current = this.state.current;
+    let patch: Partial<PlayerState> = { ...extra, tracks: nextTracks };
+
+    if (removesCurrent) {
+      void this.engine?.pause();
+      this.wantsPlayback = false;
+      this.playbackQueue = [];
+      current = nextTracks.length ? Math.min(Math.max(this.state.current, 0), nextTracks.length - 1) : -1;
+      patch = {
+        ...patch,
+        current,
+        playing: false,
+        status: nextTracks.length ? 'stopped' : 'idle',
+        position: 0,
+        duration: nextTracks[current]?.duration ?? 0,
+        error: null,
+      };
+    } else if (currentTrack) {
+      current = nextTracks.findIndex((track) => track.id === currentTrack.id);
+      patch.current = current;
+      this.playbackQueue = this.playbackQueue.filter((id) => !removedIds.has(id));
+    }
+
+    this.commit(patch);
+    for (const track of removed) this.revokeTrack(track);
+    this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
+    if (removesCurrent) {
+      this.emit({
+        type: 'track.changed',
+        track: this.getCurrentTrack(),
+        queueRevision: this.state.queueRevision,
+      });
+      this.emit({ type: 'state.changed', state: this.state.status });
+    }
+  }
+
   private notifyState() {
     for (const listener of [...this.stateListeners]) listener(this.state);
   }
@@ -805,6 +1191,91 @@ export class PlayerService {
   }
 }
 
-const relativePath = (file: File) => file.webkitRelativePath || file.name;
+const AUDIO_FILE = /\.(mp3|m4a|aac|ogg|opus|wav|flac|webm)$/i;
+const IMPORT_CHUNK_SIZE = 8;
+const FALLBACK_ROOT = '所选目录';
+
+interface DirectoryEntry {
+  file: File;
+  relativePath: string;
+  rootName: string;
+  rootKey: string;
+}
+
+function normalizePathKey(value: string) {
+  return value.normalize('NFC').replace(/\\/g, '/').replace(/\/+$/, '').trim().toLowerCase();
+}
+
+/**
+ * The renderer never sees absolute paths, so the chosen root folder name is the
+ * only directory identity available. Files without a relative path fall back to
+ * a synthetic root so plain file selections still import.
+ */
+function collectDirectoryEntries(files: FileList | File[]): DirectoryEntry[] {
+  const items = Array.from(files);
+  const hasRelativePath = items.some((file) => !!file.webkitRelativePath);
+  const entries: DirectoryEntry[] = [];
+  for (const file of items) {
+    const path = (file.webkitRelativePath || '').replace(/\\/g, '/');
+    const separator = path.indexOf('/');
+    const rootName = separator > 0
+      ? path.slice(0, separator)
+      : hasRelativePath
+        ? ''
+        : FALLBACK_ROOT;
+    if (!rootName) continue;
+    const relativePath = separator > 0
+      ? path.slice(separator + 1)
+      : path || file.name;
+    entries.push({ file, relativePath, rootName, rootKey: normalizePathKey(rootName) });
+  }
+  return entries;
+}
+
+function groupDirectoryEntries(entries: DirectoryEntry[]): DirectoryEntry[][] {
+  const groups = new Map<string, DirectoryEntry[]>();
+  for (const entry of entries) {
+    const group = groups.get(entry.rootKey);
+    if (group) group.push(entry);
+    else groups.set(entry.rootKey, [entry]);
+  }
+  return [...groups.values()];
+}
+
+/** FNV-1a over sorted relative paths, sizes and mtimes: cheap, stable, no IO. */
+function directorySignature(entries: DirectoryEntry[]): string {
+  const lines = entries
+    .map((entry) =>
+      `${entry.relativePath.toLowerCase()}\u0000${entry.file.size}\u0000${entry.file.lastModified}`,
+    )
+    .sort();
+  let hash = 0x811c9dc5;
+  for (const line of lines) {
+    for (let index = 0; index < line.length; index += 1) {
+      hash ^= line.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    hash ^= 0x1f;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${entries.length.toString(36)}-${(hash >>> 0).toString(36)}`;
+}
+
+function replaceDirectory(
+  directories: readonly MusicDirectory[],
+  next: MusicDirectory,
+): MusicDirectory[] {
+  const index = directories.findIndex((directory) => directory.id === next.id);
+  if (index < 0) return [...directories, next];
+  const copy = [...directories];
+  copy[index] = next;
+  return copy;
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  if (typeof error === 'string' && error) return error;
+  return '无法读取音频文件';
+}
 
 export const playerService = new PlayerService();

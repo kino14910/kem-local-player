@@ -11,6 +11,7 @@ import {
   player,
   seek,
   selectFolder,
+  setAutoPlayOnImport,
   setFadeEnabled,
   setVolume,
   toggle,
@@ -242,6 +243,8 @@ test('folder import filters files, sorts by relative path and reads SYLT lyrics 
     return value;
   };
   try {
+    // Import autoplay is opt-in now; this test covers the enabled path.
+    setAutoPlayOnImport(true);
     await selectFolder([
       file('Music/B/01.flac'),
       file('Music/A/02.LRC', '[00:00.10]不应读取的歌词'),

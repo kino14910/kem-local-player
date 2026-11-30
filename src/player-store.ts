@@ -1,8 +1,21 @@
 import { playerService } from './core/player-service.ts';
 import type { Lyric } from './core/sylt.ts';
-import type { PlayerState, Track } from './core/player-service.ts';
+import type {
+  DirectoryImportResult,
+  MusicDirectory,
+  MusicDirectoryStatus,
+  PlayerState,
+  Track,
+} from './core/player-service.ts';
 
-export type { Lyric, PlayerState, Track };
+export type {
+  DirectoryImportResult,
+  Lyric,
+  MusicDirectory,
+  MusicDirectoryStatus,
+  PlayerState,
+  Track,
+};
 
 export const player = {
   subscribe(listener: (state: PlayerState) => void) {
@@ -26,6 +39,14 @@ export function observeHostBoot(bootId: string | undefined) {
 
 export function selectFolder(files: FileList | File[]) {
   return playerService.selectFolder(files);
+}
+
+export function addMusicDirectory(files: FileList | File[]): Promise<DirectoryImportResult[]> {
+  return playerService.addMusicDirectory(files);
+}
+
+export function removeMusicDirectory(id: string) {
+  return playerService.removeMusicDirectory(id);
 }
 
 export function playAt(index: number) {
@@ -74,6 +95,10 @@ export function setMuted(muted: boolean) {
 
 export function setFadeEnabled(enabled: boolean) {
   playerService.setFadeEnabled(enabled);
+}
+
+export function setAutoPlayOnImport(enabled: boolean) {
+  playerService.setAutoPlayOnImport(enabled);
 }
 
 export function currentLyric() {
