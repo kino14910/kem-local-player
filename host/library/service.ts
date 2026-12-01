@@ -10,14 +10,19 @@ import type {
   TrackDetail,
   TrackSummary,
 } from '../../src/shared/library-protocol.ts';
-import { LibraryRepository, type TrackUpsert } from '../database/repository.ts';
-import { scanMusicDirectory, type ScannedFile } from './scanner.ts';
+import type { LibraryRepository, TrackUpsert } from '../database/repository.ts';
+import { checkScanPath, scanMusicDirectory, type ScannedFile } from './scanner.ts';
 import { readTrackMetadata } from './metadata.ts';
-import { isPathInside } from './paths.ts';
+import { canonicalAllowedRoots, isPathInside, normalizePathKey, realpathNative } from './paths.ts';
 
 interface ServiceOptions {
+  allowedRoots?: readonly string[];
   batchSize?: number;
   metadataConcurrency?: number;
+}
+
+function positiveInteger(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 
 function abortError(): DOMException {
@@ -31,13 +36,22 @@ async function mapLimit<T, R>(
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   let cursor = 0;
+  let failed = false;
   async function worker(): Promise<void> {
-    while (cursor < items.length) {
+    while (!failed && cursor < items.length) {
       const index = cursor++;
-      results[index] = await mapper(items[index], index);
+      try {
+        results[index] = await mapper(items[index], index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  const settled = await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  for (const result of settled) {
+    if (result.status === 'rejected') throw result.reason;
+  }
   return results;
 }
 
@@ -46,6 +60,9 @@ export class LocalLibraryService implements LibraryService {
   private readonly jobs = new Map<string, AbortController>();
   private readonly activeImports = new Set<Promise<ImportResult>>();
   private readonly listeners = new Set<(progress: ImportProgress) => void>();
+  private readonly allowedRoots: readonly string[];
+  // Source ownership and finalization are serialized for this SQLite library.
+  private importTail = Promise.resolve();
   private readonly batchSize: number;
   private readonly metadataConcurrency: number;
   private closed = false;
@@ -56,8 +73,9 @@ export class LocalLibraryService implements LibraryService {
     options: ServiceOptions = {},
   ) {
     this.repository = repository;
-    this.batchSize = Math.max(1, Math.floor(options.batchSize ?? 100));
-    this.metadataConcurrency = Math.max(1, Math.floor(options.metadataConcurrency ?? 3));
+    this.allowedRoots = canonicalAllowedRoots(options.allowedRoots);
+    this.batchSize = positiveInteger(options.batchSize, 100);
+    this.metadataConcurrency = positiveInteger(options.metadataConcurrency, 3);
   }
 
   private ensureOpen(): void {
@@ -75,6 +93,7 @@ export class LocalLibraryService implements LibraryService {
   }
 
   onProgress(listener: (progress: ImportProgress) => void): () => void {
+    this.ensureOpen();
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -103,15 +122,31 @@ export class LocalLibraryService implements LibraryService {
     };
   }
 
+  /**
+   * Removes rows for files that were moved to the OS trash. Only absolute
+   * paths are considered; unknown paths are ignored, never recreated.
+   */
+  async removeTracksByPaths(paths: readonly string[]): Promise<number> {
+    this.ensureOpen();
+    if (!Array.isArray(paths)) throw new TypeError('Track paths must be an array');
+    const keys = paths
+      .filter((path): path is string => typeof path === 'string' && isAbsolute(path))
+      .map((path) => normalizePathKey(path));
+    return this.repository.deleteTracksByPathKeys(keys);
+  }
+
   addSource(rootPath: string): Promise<ImportJob> {
     this.ensureOpen();
     const jobId = randomUUID();
     const controller = new AbortController();
     this.jobs.set(jobId, controller);
-    const promise = this.runImport(jobId, rootPath, controller.signal).finally(() => {
-      this.jobs.delete(jobId);
-      this.activeImports.delete(promise);
-    });
+    const promise = this.importTail
+      .then(() => this.runImport(jobId, rootPath, controller.signal))
+      .finally(() => {
+        this.jobs.delete(jobId);
+        this.activeImports.delete(promise);
+      });
+    this.importTail = promise.then(() => {}, () => {});
     this.activeImports.add(promise);
     return Promise.resolve({ id: jobId, sourceId: null, promise });
   }
@@ -121,21 +156,36 @@ export class LocalLibraryService implements LibraryService {
     requestedRoot: string,
     signal: AbortSignal,
   ): Promise<ImportResult> {
-    if (!requestedRoot.trim() || !isAbsolute(requestedRoot)) {
+    if (signal.aborted) throw abortError();
+    if (typeof requestedRoot !== 'string' || !isAbsolute(requestedRoot)) {
       throw new Error('Music source must be an absolute directory path');
     }
 
+    if (!this.allowedRoots.length) throw new Error('Music source is outside allowedRoots');
+    const root = await realpathNative(requestedRoot);
+    if (signal.aborted) throw abortError();
+    if (!this.allowedRoots.some((allowed) => isPathInside(allowed, root))) {
+      throw new Error('Music source is outside allowedRoots');
+    }
+    const sources = this.repository.listSources();
+    const existing = sources.find((source) => source.root_path === root);
+    const rootKey = normalizePathKey(root);
+    if (sources.some((source) => source.root_path !== root && (
+      normalizePathKey(source.root_path) === rootKey ||
+      isPathInside(source.root_path, root) || isPathInside(root, source.root_path)
+    ))) {
+      throw new Error('Music source overlaps an existing library source');
+    }
+
     this.emit({ jobId, phase: 'scanning', processed: 0, total: 0, warningCount: 0 });
-    const scan = await scanMusicDirectory(requestedRoot, {
+    const scan = await scanMusicDirectory(root, {
+      canonicalRoot: root,
       signal,
       onVisited: (processed) =>
         this.emit({ jobId, phase: 'scanning', processed, total: 0, warningCount: 0 }),
     });
-    const sourceId = this.repository.upsertSource(
-      scan.rootPath,
-      scan.rootPath,
-      basename(scan.rootPath),
-    );
+    if (signal.aborted) throw abortError();
+    const sourceId = this.repository.upsertSource(existing?.root_path_key ?? rootKey, root, basename(root));
     const warnings: ImportWarning[] = [...scan.warnings];
     const seenPathKeys = new Set<string>();
     let added = 0;
@@ -155,6 +205,9 @@ export class LocalLibraryService implements LibraryService {
       });
       const inputs = await mapLimit(batch, this.metadataConcurrency, async (file) => {
         if (signal.aborted) throw abortError();
+        const info = await checkScanPath(root, file.absolutePath);
+        if (!info.isFile()) throw new Error(`Not a regular file: ${file.absolutePath}`);
+        if (signal.aborted) throw abortError();
         const metadata = await readTrackMetadata(file.absolutePath);
         if (metadata.errorMessage) {
           warnings.push({ path: file.absolutePath, message: metadata.errorMessage });
@@ -170,6 +223,7 @@ export class LocalLibraryService implements LibraryService {
         total: scan.audioFiles.length,
         warningCount: warnings.length,
       });
+      if (signal.aborted) throw abortError();
       const results = this.repository.upsertTracks(inputs);
       for (const result of results) {
         if (result.created) added += 1;
@@ -195,6 +249,7 @@ export class LocalLibraryService implements LibraryService {
       total: scan.audioFiles.length,
       warningCount: warnings.length,
     });
+    if (signal.aborted) throw abortError();
     const missing = scan.complete ? this.repository.markMissing(sourceId, seenPathKeys) : 0;
     const result = { sourceId, added, updated, unchanged, missing, warnings };
     this.emit({

@@ -62,6 +62,8 @@ export interface PlayerSettings {
 export interface LibraryService {
   listTracks(): Promise<TrackSummary[]>;
   getTrack(id: number): Promise<TrackDetail | null>;
+  /** Removes rows for absolute paths whose files were moved to the OS trash. */
+  removeTracksByPaths(paths: readonly string[]): Promise<number>;
   addSource(rootPath: string): Promise<ImportJob>;
   cancelImport(jobId: string): Promise<void>;
   onProgress(listener: (progress: ImportProgress) => void): () => void;

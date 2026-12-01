@@ -78,7 +78,7 @@ test('directory import is idempotent and never parses lyrics or changes source f
   const sourcePaths = [wavPath, lrcPath, brokenPath];
   const before = await manifest(sourcePaths);
   const db = openLibraryDatabase(':memory:');
-  const service = new LocalLibraryService(new LibraryRepository(db), { batchSize: 1 });
+  const service = new LocalLibraryService(new LibraryRepository(db), { allowedRoots: [root], batchSize: 1 });
   t.after(async () => {
     await service.close();
     db.close();
@@ -120,6 +120,36 @@ test('directory import is idempotent and never parses lyrics or changes source f
   assert.deepEqual(await manifest([wavPath, lrcPath]), before.filter((entry) => !entry.startsWith(brokenPath)));
 });
 
+test('removing tracks by absolute path deletes rows but never touches files', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'kem-library-remove-'));
+  const root = join(directory, 'Music');
+  await mkdir(root, { recursive: true });
+  const keptPath = join(root, '01.wav');
+  const removedPath = join(root, '02.wav');
+  await writeFile(keptPath, wavFile());
+  await writeFile(removedPath, wavFile());
+
+  const db = openLibraryDatabase(':memory:');
+  const service = new LocalLibraryService(new LibraryRepository(db), {
+    allowedRoots: [root],
+  });
+  t.after(async () => {
+    await service.close();
+    db.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  await (await service.addSource(root)).promise;
+  assert.equal((await service.listTracks()).length, 2);
+
+  assert.equal(await service.removeTracksByPaths([removedPath]), 1);
+  const remaining = await service.listTracks();
+  assert.deepEqual(remaining.map((track) => track.name), ['01.wav']);
+  assert.equal(await service.removeTracksByPaths([removedPath, 'relative.wav']), 0);
+  assert.ok((await readFile(keptPath)).length > 0);
+  assert.ok((await readFile(removedPath)).length > 0);
+});
+
 test('import rejects relative paths and settings validate their boundary', async () => {
   const db = openLibraryDatabase(':memory:');
   const service = new LocalLibraryService(new LibraryRepository(db));
@@ -143,12 +173,13 @@ test('cancelled imports keep committed batches and recover idempotently after re
   const before = await manifest(sourcePaths);
   let db = openLibraryDatabase(databasePath);
   let service = new LocalLibraryService(new LibraryRepository(db), {
+    allowedRoots: [root],
     batchSize: 1,
     metadataConcurrency: 1,
   });
   t.after(async () => {
     await service.close();
-    if (db.open) db.close();
+    if (db.isOpen) db.close();
     await rm(directory, { recursive: true, force: true });
   });
 
@@ -165,10 +196,70 @@ test('cancelled imports keep committed batches and recover idempotently after re
   await service.close();
   db.close();
   db = openLibraryDatabase(databasePath);
-  service = new LocalLibraryService(new LibraryRepository(db), { batchSize: 1 });
+  service = new LocalLibraryService(new LibraryRepository(db), { allowedRoots: [root], batchSize: 1 });
   const recovered = await (await service.addSource(root)).promise;
   assert.equal(recovered.added, 2);
   assert.equal(recovered.unchanged, 1);
   assert.equal((await service.listTracks()).length, 3);
   assert.deepEqual(await manifest(sourcePaths), before);
+});
+
+
+test('Host imports require an allowed root and serialize repeated scans without adopting siblings', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'kem-library-roots-'));
+  const root = join(directory, 'Music');
+  const album = join(root, 'Album');
+  const sibling = join(directory, 'MusicOther');
+  await mkdir(album, { recursive: true });
+  await mkdir(sibling);
+  await writeFile(join(album, '01.wav'), wavFile());
+  const db = openLibraryDatabase(':memory:');
+  const repository = new LibraryRepository(db);
+  const disabled = new LocalLibraryService(repository);
+  const service = new LocalLibraryService(repository, { allowedRoots: [root] });
+  t.after(async () => {
+    await Promise.all([service.close(), disabled.close()]);
+    db.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  await assert.rejects((await disabled.addSource(root)).promise, /allowedRoots/);
+  await assert.rejects((await service.addSource(sibling)).promise, /allowedRoots/);
+  assert.deepEqual(repository.listSources(), []);
+
+  const first = await service.addSource(album);
+  const repeated = await service.addSource(album);
+  const parent = await service.addSource(root);
+  const [initial, rescan] = await Promise.all([first.promise, repeated.promise]);
+  assert.equal(rescan.sourceId, initial.sourceId);
+  assert.equal(initial.added, 1);
+  assert.equal(rescan.unchanged, 1);
+  await assert.rejects(parent.promise, /overlaps/);
+  assert.equal(repository.listSources().length, 1);
+});
+
+test('a cancellation at the write or finalization boundary cannot change tracks', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kem-library-boundary-'));
+  const file = join(root, '01.wav');
+  await writeFile(file, wavFile());
+  const db = openLibraryDatabase(':memory:');
+  const service = new LocalLibraryService(new LibraryRepository(db), { allowedRoots: [root] });
+  t.after(async () => {
+    await service.close();
+    db.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const cancelAt = (phase) => service.onProgress((event) => {
+    if (event.phase === phase) void service.cancelImport(event.jobId);
+  });
+  const stopWriting = cancelAt('writing');
+  await assert.rejects((await service.addSource(root)).promise, { name: 'AbortError' });
+  stopWriting();
+  assert.deepEqual(await service.listTracks(), []);
+
+  await (await service.addSource(root)).promise;
+  await unlink(file);
+  const stopFinalizing = cancelAt('finalizing');
+  await assert.rejects((await service.addSource(root)).promise, { name: 'AbortError' });
+  stopFinalizing();
+  assert.equal((await service.listTracks())[0].status, 'available');
 });

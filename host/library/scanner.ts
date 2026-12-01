@@ -1,7 +1,7 @@
-import { opendir, realpath, stat } from 'node:fs/promises';
+import { lstat, opendir } from 'node:fs/promises';
 import { basename, join, relative, sep } from 'node:path';
 import { audioExtension } from './metadata.ts';
-import { normalizePathKey } from './paths.ts';
+import { isPathInside, normalizePathKey, realpathNative } from './paths.ts';
 import type { ImportWarning } from '../../src/shared/library-protocol.ts';
 
 export interface ScannedFile {
@@ -24,13 +24,22 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new DOMException('Import cancelled', 'AbortError');
 }
 
+/** Recheck a discovered entry before traversing or reading it. */
+export async function checkScanPath(root: string, candidate: string) {
+  const info = await lstat(candidate);
+  if (info.isSymbolicLink() || !isPathInside(root, candidate) || (await realpathNative(candidate)) !== candidate) {
+    throw new Error(`Music path changed during scan: ${candidate}`);
+  }
+  return info;
+}
+
 export async function scanMusicDirectory(
   requestedRoot: string,
-  options: { signal?: AbortSignal; onVisited?: (count: number) => void } = {},
+  options: { signal?: AbortSignal; onVisited?: (count: number) => void; canonicalRoot?: string } = {},
 ): Promise<ScanResult> {
   throwIfAborted(options.signal);
-  const rootPath = await realpath(requestedRoot);
-  const rootStat = await stat(rootPath);
+  const rootPath = options.canonicalRoot ?? await realpathNative(requestedRoot);
+  const rootStat = await checkScanPath(rootPath, rootPath);
   if (!rootStat.isDirectory()) throw new Error(`Not a directory: ${requestedRoot}`);
 
   const files: ScannedFile[] = [];
@@ -41,6 +50,9 @@ export async function scanMusicDirectory(
     throwIfAborted(options.signal);
     let entries;
     try {
+      if (!(await checkScanPath(rootPath, directory)).isDirectory()) {
+        throw new Error(`Not a directory: ${directory}`);
+      }
       entries = await opendir(directory);
     } catch (error) {
       if (directory === rootPath) throw error;
@@ -62,7 +74,8 @@ export async function scanMusicDirectory(
       if (!audioExtension(entry.name)) continue;
 
       try {
-        const info = await stat(absolutePath);
+        const info = await checkScanPath(rootPath, absolutePath);
+        if (!info.isFile()) throw new Error(`Not a regular file: ${absolutePath}`);
         files.push({
           absolutePath,
           pathKey: normalizePathKey(absolutePath),
@@ -83,9 +96,8 @@ export async function scanMusicDirectory(
   }
 
   await walk(rootPath);
+  throwIfAborted(options.signal);
 
-  const audioFiles = files
-    .filter((file) => audioExtension(file.fileName))
-    .sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+  const audioFiles = files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
   return { rootPath, audioFiles, warnings, complete: warnings.length === 0 };
 }

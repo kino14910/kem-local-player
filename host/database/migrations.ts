@@ -1,4 +1,5 @@
-import type Database from 'better-sqlite3';
+import type { DatabaseSync } from 'node:sqlite';
+import { transaction } from './transaction.ts';
 
 export const SCHEMA_VERSION = 2;
 
@@ -97,20 +98,19 @@ INSERT INTO settings (id, volume, fade_enabled, unmute_volume, updated_at)
 VALUES (1, 0.8, 1, 0.8, 0);
 `;
 
-export function migrateDatabase(db: Database.Database): void {
-  const version = db.pragma('user_version', { simple: true }) as number;
-  if (version > SCHEMA_VERSION) {
-    throw new Error(`Database schema ${version} is newer than supported schema ${SCHEMA_VERSION}`);
-  }
-  if (version === SCHEMA_VERSION) return;
+export function migrateDatabase(db: DatabaseSync): void {
+  transaction(db, () => {
+    const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (version > SCHEMA_VERSION) {
+      throw new Error(`Database schema ${version} is newer than supported schema ${SCHEMA_VERSION}`);
+    }
+    if (version === SCHEMA_VERSION) return;
 
-  const apply = db.transaction(() => {
     if (version === 0) db.exec(schema);
     else {
       db.exec('ALTER TABLE tracks ADD COLUMN lyrics_json TEXT');
       db.exec('ALTER TABLE tracks DROP COLUMN lrc_path');
     }
-    db.pragma(`user_version = ${SCHEMA_VERSION}`);
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   });
-  apply();
 }

@@ -76,11 +76,11 @@ test('repository persists sources, tracks, queue order and settings idempotently
   db.prepare('DELETE FROM library_sources WHERE id = ?').run(sourceId);
   assert.equal(repository.listTracks().length, 0);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM tracks').get().count, 0);
-  assert.deepEqual(db.pragma('foreign_key_check'), []);
-  assert.equal(db.pragma('integrity_check', { simple: true }), 'ok');
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
 
   for (let run = 0; run < 3; run += 1) migrateDatabase(db);
-  assert.equal(db.pragma('user_version', { simple: true }), 2);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM settings').get().count, 1);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM playlists').get().count, 1);
 });
@@ -94,7 +94,7 @@ test('migration replaces the legacy LRC path with the compatibility lyrics colum
     db.exec('ALTER TABLE tracks DROP COLUMN lyrics_json');
     db.exec('ALTER TABLE tracks ADD COLUMN lrc_path TEXT');
     db.prepare('UPDATE tracks SET lrc_path = ? WHERE id = ?').run('C:\\Music\\01.lrc', track.id);
-    db.pragma('user_version = 1');
+    db.exec('PRAGMA user_version = 1');
 
     migrateDatabase(db);
 
@@ -102,7 +102,7 @@ test('migration replaces the legacy LRC path with the compatibility lyrics colum
     assert.equal(columns.includes('lyrics_json'), true);
     assert.equal(columns.includes('lrc_path'), false);
     assert.equal(repository.getTrack(track.id)?.title, 'Title');
-    assert.equal(db.pragma('user_version', { simple: true }), 2);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
   } finally {
     db.close();
   }
@@ -111,8 +111,74 @@ test('migration replaces the legacy LRC path with the compatibility lyrics colum
 test('migrations reject a database created by a newer plugin version', () => {
   const db = openLibraryDatabase(':memory:');
   try {
-    db.pragma('user_version = 3');
+    db.exec('PRAGMA user_version = 3');
     assert.throws(() => migrateDatabase(db), /newer than supported schema/);
+  } finally {
+    db.close();
+  }
+});
+
+
+test('deleting by canonical path removes only the matching rows and queue items', () => {
+  const db = openLibraryDatabase(':memory:');
+  try {
+    const repository = new LibraryRepository(db);
+    const root = join(tmpdir(), 'Music');
+    const sourceId = repository.upsertSource(normalizePathKey(root), root, 'Music');
+    const removedInput = trackInput(sourceId);
+    const removed = repository.upsertTrack(removedInput);
+    const kept = repository.upsertTrack(
+      trackInput(sourceId, {
+        pathKey: normalizePathKey(join(root, '02.wav')),
+        relativePath: '02.wav',
+        fileName: '02.wav',
+      }),
+    );
+
+    assert.equal(repository.deleteTracksByPathKeys([removedInput.pathKey]), 1);
+    assert.equal(repository.deleteTracksByPathKeys([removedInput.pathKey]), 0);
+    assert.equal(repository.deleteTracksByPathKeys(['unknown']), 0);
+    assert.equal(repository.getTrack(removed.id), null);
+    assert.deepEqual(repository.listTracks().map((track) => track.id), [kept.id]);
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS count FROM playlist_items').get().count,
+      1,
+    );
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS count FROM track_artists').get().count,
+      1,
+    );
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally {
+    db.close();
+  }
+});
+
+test('native SQLite preserves cover blobs and rolls back a batch on an ownership conflict', () => {
+  const db = openLibraryDatabase(':memory:');
+  try {
+    const repository = new LibraryRepository(db);
+    const root = join(tmpdir(), 'Music');
+    const sourceId = repository.upsertSource(normalizePathKey(root), root, 'Music');
+    const otherRoot = join(tmpdir(), 'Other');
+    const otherId = repository.upsertSource(normalizePathKey(otherRoot), otherRoot, 'Other');
+    const cover = Buffer.from([0, 1, 128, 255]);
+    const input = trackInput(sourceId, { cover, coverMime: 'image/png' });
+    const { id } = repository.upsertTrack(input);
+    assert.deepEqual(repository.getTrack(id).cover, cover);
+    assert.equal(repository.upsertTrack({ ...input, cover: Buffer.from(cover) }).changed, false);
+
+    const newTrack = trackInput(otherId, {
+      pathKey: normalizePathKey(join(otherRoot, '02.wav')),
+      fileName: '02.wav',
+      relativePath: '02.wav',
+    });
+    assert.throws(
+      () => repository.upsertTracks([newTrack, trackInput(otherId)]),
+      /belongs to another library source/,
+    );
+    assert.deepEqual(repository.listTracks().map((track) => track.id), [id]);
+    assert.equal(repository.getTrack(id).sourceId, sourceId);
   } finally {
     db.close();
   }

@@ -1,4 +1,5 @@
-import type Database from 'better-sqlite3';
+import type { DatabaseSync } from 'node:sqlite';
+import { transaction } from './transaction.ts';
 import type { PlayerSettings, TrackStatus, TrackSummary } from '../../src/shared/library-protocol.ts';
 import { normalizeTextKey } from '../library/paths.ts';
 
@@ -59,25 +60,25 @@ interface ExistingTrackRow {
   artist_text: string;
   album_id: number | null;
   duration_ms: number;
-  cover_blob: Buffer | null;
+  cover_blob: Uint8Array | null;
   cover_mime: string | null;
   lyrics_json: string | null;
   status: TrackStatus;
   error_message: string | null;
 }
 
-function sameBuffer(left: Buffer | null, right: Buffer | null): boolean {
+function sameBuffer(left: Uint8Array | null, right: Buffer | null): boolean {
   if (left === null || right === null) return left === right;
-  return left.equals(right);
+  return right.equals(left);
 }
 
 export class LibraryRepository {
-  private readonly db: Database.Database;
+  private readonly db: DatabaseSync;
   private readonly libraryPlaylistId: number;
 
-  constructor(db: Database.Database) {
+  constructor(db: DatabaseSync) {
     this.db = db;
-    this.libraryPlaylistId = this.ensureLibraryPlaylist();
+    this.libraryPlaylistId = transaction(db, () => this.ensureLibraryPlaylist());
   }
 
   private ensureLibraryPlaylist(): number {
@@ -93,8 +94,15 @@ export class LibraryRepository {
     return Number(result.lastInsertRowid);
   }
 
+  listSources(): Array<{ root_path_key: string; root_path: string }> {
+    return this.db.prepare('SELECT root_path_key, root_path FROM library_sources').all() as Array<{
+      root_path_key: string;
+      root_path: string;
+    }>;
+  }
+
   upsertSource(rootPathKey: string, rootPath: string, displayName: string): number {
-    const apply = this.db.transaction(() => {
+    return transaction(this.db, () => {
       const existing = this.db
         .prepare('SELECT id FROM library_sources WHERE root_path_key = ?')
         .get(rootPathKey) as { id: number } | undefined;
@@ -118,7 +126,6 @@ export class LibraryRepository {
         .run(rootPathKey, rootPath, displayName, max.next_order, now, now);
       return Number(result.lastInsertRowid);
     });
-    return apply();
   }
 
   private upsertAlbum(title: string): number | null {
@@ -150,6 +157,9 @@ export class LibraryRepository {
     const existing = this.db
       .prepare('SELECT * FROM tracks WHERE path_key = ?')
       .get(input.pathKey) as ExistingTrackRow | undefined;
+    if (existing && existing.source_id !== input.sourceId) {
+      throw new Error('Music track already belongs to another library source');
+    }
     const albumId = this.upsertAlbum(input.albumTitle);
     const artistIds: number[] = [];
     const seenArtistIds = new Set<number>();
@@ -173,7 +183,6 @@ export class LibraryRepository {
     const changed =
       artistsChanged ||
       !existing ||
-      existing.source_id !== input.sourceId ||
       existing.relative_path !== input.relativePath ||
       existing.file_name !== input.fileName ||
       existing.size_bytes !== input.sizeBytes ||
@@ -273,12 +282,12 @@ export class LibraryRepository {
   }
 
   upsertTrack(input: TrackUpsert): TrackWriteResult {
-    return this.db.transaction(() => this.writeTrack(input))();
+    return transaction(this.db, () => this.writeTrack(input));
   }
 
   upsertTracks(inputs: TrackUpsert[]): TrackWriteResult[] {
     if (!inputs.length) return [];
-    return this.db.transaction(() => inputs.map((input) => this.writeTrack(input)))();
+    return transaction(this.db, () => inputs.map((input) => this.writeTrack(input)));
   }
 
   listTracks(): TrackSummary[] {
@@ -326,7 +335,7 @@ export class LibraryRepository {
       | (Omit<ExistingTrackRow, 'cover_blob' | 'cover_mime'> & {
           source_root: string;
           album: string;
-          cover_blob: Buffer | null;
+          cover_blob: Uint8Array | null;
           cover_mime: string | null;
         })
       | undefined;
@@ -346,7 +355,7 @@ export class LibraryRepository {
       album: row.album,
       albumId: row.album_id,
       durationMs: row.duration_ms,
-      cover: row.cover_blob,
+      cover: row.cover_blob === null ? null : Buffer.from(row.cover_blob),
       coverMime: row.cover_mime,
       lyricsJson: row.lyrics_json,
       status: row.status,
@@ -354,13 +363,31 @@ export class LibraryRepository {
     };
   }
 
+  /** Deletes rows by canonical file key; the files themselves are already gone. */
+  deleteTracksByPathKeys(pathKeys: readonly string[]): number {
+    const keys = [...new Set(pathKeys.filter(Boolean))];
+    if (!keys.length) return 0;
+    return transaction(this.db, () => {
+      let removed = 0;
+      for (let offset = 0; offset < keys.length; offset += 500) {
+        const chunk = keys.slice(offset, offset + 500);
+        const placeholders = chunk.map(() => '?').join(', ');
+        const result = this.db
+          .prepare(`DELETE FROM tracks WHERE path_key IN (${placeholders})`)
+          .run(...chunk);
+        removed += Number(result.changes);
+      }
+      return removed;
+    });
+  }
+
   markMissing(sourceId: number, seenPathKeys: ReadonlySet<string>): number {
-    const rows = this.db
-      .prepare("SELECT id, path_key FROM tracks WHERE source_id = ? AND status != 'missing'")
-      .all(sourceId) as Array<{ id: number; path_key: string }>;
-    const now = Date.now();
-    const update = this.db.prepare("UPDATE tracks SET status = 'missing', updated_at = ? WHERE id = ?");
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
+      const rows = this.db
+        .prepare("SELECT id, path_key FROM tracks WHERE source_id = ? AND status != 'missing'")
+        .all(sourceId) as Array<{ id: number; path_key: string }>;
+      const now = Date.now();
+      const update = this.db.prepare("UPDATE tracks SET status = 'missing', updated_at = ? WHERE id = ?");
       let count = 0;
       for (const row of rows) {
         if (seenPathKeys.has(row.path_key)) continue;
@@ -368,7 +395,7 @@ export class LibraryRepository {
         count += 1;
       }
       return count;
-    })();
+    });
   }
 
   getSettings(): PlayerSettings {

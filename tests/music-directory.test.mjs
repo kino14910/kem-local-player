@@ -23,6 +23,7 @@ function fakeEngine() {
   };
   return {
     paused: 0,
+    stopped: 0,
     getSnapshot: () => ({ ...snapshot }),
     subscribe(listener) {
       listeners.add(listener);
@@ -51,6 +52,7 @@ function fakeEngine() {
       emit();
     },
     stop() {
+      this.stopped += 1;
       snapshot = { ...snapshot, phase: 'idle', trackId: null };
       emit();
     },
@@ -345,7 +347,7 @@ test('stops playback when the current track belongs to the removed directory', a
   assert.equal(state.tracks[state.current].name, '01.mp3');
   assert.equal(state.tracks[state.current].relativePath, '01.mp3');
   assert.ok(state.tracks.every((track) => track.directoryId !== removing));
-  assert.equal(engine.paused, 1);
+  assert.equal(engine.stopped, 1);
 });
 
 test('keeps playback untouched when another directory is removed', async (t) => {
@@ -431,5 +433,18 @@ test('a host restart cancels an in-flight import without leaving a directory beh
   const state = service.getState();
   assert.deepEqual(state.musicDirectories, []);
   assert.deepEqual(state.tracks, []);
+  assert.ok(blobs.revoked.includes('blob:Late/01.mp3'));
+});
+
+
+test('removing an importing directory disposes unfinished media and prevents late writes', async (t) => {
+  const blobs = stubBlobUrls();
+  t.after(() => blobs.restore());
+  const service = createService();
+  const importing = service.addMusicDirectory([audioFile('Late/01.mp3')]);
+  await service.removeMusicDirectory(service.getState().musicDirectories[0].id);
+  assert.equal((await importing)[0].status, 'cancelled');
+  assert.deepEqual(service.getState().musicDirectories, []);
+  assert.deepEqual(service.getState().tracks, []);
   assert.ok(blobs.revoked.includes('blob:Late/01.mp3'));
 });

@@ -1,17 +1,19 @@
-import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { migrateDatabase } from './migrations.ts';
 
-export function openLibraryDatabase(filename: string): Database.Database {
+export function openLibraryDatabase(filename: string): DatabaseSync {
   if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true });
 
-  const db = new Database(filename);
+  const db = new DatabaseSync(filename);
   try {
-    db.pragma('foreign_keys = ON');
-    db.pragma('journal_mode = WAL');
-    db.pragma('synchronous = NORMAL');
-    db.pragma('busy_timeout = 5000');
+    db.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+    `);
     migrateDatabase(db);
     return db;
   } catch (error) {
