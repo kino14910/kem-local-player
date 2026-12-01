@@ -1,26 +1,18 @@
 <script lang="ts">
-  import {
-    player,
-    toggle,
-    next,
-    previous,
-    seek,
-    setVolume,
-    setMuted,
-    setFadeEnabled,
-    setAutoPlayOnImport,
-    observeHostBoot,
-  } from './player-store.ts';
+  import { getPlayerScope } from './player-store.ts';
   import { readAutoPlayOnImport, readFadeEnabled } from './sdk/settings.ts';
-  import type { RuntimeSnapshot } from './shared/protocol.ts';
+  import type { ClientSnapshot as RuntimeSnapshot } from '@kem/client-api';
   import Icon from './Icon.svelte';
+  import type { FooterAction } from '@kem/plugin-api';
 
   let { snapshot }: { snapshot: RuntimeSnapshot | null } = $props();
 
+  const { player, service, footerActions } = getPlayerScope();
+
   function syncHostBoot() {
-    observeHostBoot(snapshot?.bootId);
-    setFadeEnabled(readFadeEnabled(snapshot));
-    setAutoPlayOnImport(readAutoPlayOnImport(snapshot));
+    service.observeHostBoot(snapshot?.bootId);
+    service.setFadeEnabled(readFadeEnabled(snapshot));
+    service.setAutoPlayOnImport(readAutoPlayOnImport(snapshot));
   }
 
   $effect(syncHostBoot);
@@ -38,7 +30,17 @@
   }
 
   function toggleMute() {
-    setMuted(!$player.muted);
+    service.setMuted(!$player.muted);
+  }
+
+  let extraActions = $derived($footerActions);
+
+  async function runExtraAction(action: FooterAction) {
+    try {
+      await action.onClick();
+    } catch (error) {
+      console.error(`PlayerFooter 按钮 ${action.id} 执行失败`, error);
+    }
   }
 </script>
 
@@ -55,7 +57,7 @@
       style:--progress="{progress}%"
       aria-label="播放进度"
       disabled={!track || !duration}
-      oninput={(event) => seek(Number(event.currentTarget.value))}
+      oninput={(event) => service.seek(Number(event.currentTarget.value))}
     />
     <span class="clock right">{clock(duration)}</span>
   </div>
@@ -86,7 +88,7 @@
         aria-label="上一首"
         title="上一首"
         disabled={!track}
-        onclick={() => void previous()}
+        onclick={() => void service.previous()}
       >
         <Icon name="previous" size={24} />
       </button>
@@ -96,7 +98,7 @@
         aria-label={$player.playing ? '暂停' : '播放'}
         title={$player.playing ? '暂停' : '播放'}
         disabled={!track}
-        onclick={() => void toggle()}
+        onclick={() => void service.toggle()}
       >
         <Icon name={$player.playing ? 'pause' : 'play'} size={24} />
       </button>
@@ -106,13 +108,27 @@
         aria-label="下一首"
         title="下一首"
         disabled={!track}
-        onclick={() => void next()}
+        onclick={() => void service.next()}
       >
         <Icon name="next" size={24} />
       </button>
     </div>
 
     <div class="extras">
+      {#each extraActions as action (action.id)}
+        {@const ActionIcon = action.icon}
+        <button
+          type="button"
+          class="icon-btn"
+          aria-label={action.label}
+          title={action.label}
+          aria-pressed={action.pressed}
+          disabled={action.disabled}
+          onclick={() => void runExtraAction(action)}
+        >
+          <ActionIcon size={18} />
+        </button>
+      {/each}
       <button
         type="button"
         class="icon-btn"
@@ -138,7 +154,7 @@
         value={$player.volume}
         style:--progress="{$player.volume * 100}%"
         aria-label="音量"
-        oninput={(event) => setVolume(Number(event.currentTarget.value))}
+        oninput={(event) => service.setVolume(Number(event.currentTarget.value))}
       />
     </div>
   </div>
@@ -282,6 +298,15 @@
   .icon-btn:disabled {
     opacity: 0.35;
     cursor: default;
+  }
+
+  .icon-btn[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--color-primary-500) 14%, transparent);
+    color: var(--color-primary-500);
+  }
+
+  .icon-btn[aria-pressed='true']:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--color-primary-500) 22%, transparent);
   }
 
   .play-btn {

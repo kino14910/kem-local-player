@@ -5,14 +5,11 @@
   import MusicDirectoryDialog from './MusicDirectoryDialog.svelte';
   import PlaylistSearch from './PlaylistSearch.svelte';
   import PlaylistView from './PlaylistView.svelte';
-  import {
-    player,
-    addMusicDirectory,
-    removeMusicDirectory,
-    playAt,
-    playAlbum,
-  } from './player-store.ts';
+  import { getPlayerScope } from './player-store.ts';
   import Icon from './Icon.svelte';
+  import type { DeleteTracksResult } from './playlist-actions.ts';
+
+  const { player, service, trackFiles, librarySync } = getPlayerScope();
 
   let view = $state<'playlist' | 'albums'>('playlist');
   let directoryDialogOpen = $state(false);
@@ -20,6 +17,41 @@
 
   function changeView({ value }: { value: string | null }) {
     if (value === 'playlist' || value === 'albums') view = value;
+  }
+
+  async function addToQueue(trackIds: string[]) {
+    await service.queue.add({ trackIds, position: { kind: 'next' } });
+  }
+
+  async function openFolder(trackId: string) {
+    const track = $player.tracks.find((entry) => entry.id === trackId);
+    if (!track) throw new Error('歌曲不在当前曲库中');
+    await trackFiles.reveal(track);
+  }
+
+  async function deleteTracks(trackIds: string[]): Promise<DeleteTracksResult> {
+    const ids = new Set(trackIds);
+    const targets = $player.tracks.filter((track) => ids.has(track.id));
+    // Release the media handle before Windows moves the playing file to trash.
+    const current = $player.current >= 0 ? $player.tracks[$player.current] : undefined;
+    if (current && ids.has(current.id)) await service.stop();
+    const result = await trackFiles.trash(targets);
+    const removedIds = [...new Set(result.removed.map((track) => track.id))];
+    if (removedIds.length) {
+      await service.removeTracks(removedIds);
+      void librarySync.notifyRemoved(result.paths);
+    }
+    return {
+      removedIds,
+      missingCount: new Set(result.missingIds).size,
+      failures: [...new Map(result.failures.map((failure) => [failure.trackId, failure])).values()].map(
+        ({ trackId, title, message }) => ({
+          trackId,
+          title,
+          message,
+        }),
+      ),
+    };
   }
 </script>
 
@@ -72,7 +104,11 @@
           current={$player.current}
           playing={$player.playing}
           {searchQuery}
-          onPlay={(index) => void playAt(index)}
+          canManageFiles={trackFiles.available}
+          onPlay={(index) => void service.playAt(index)}
+          onAddToQueue={addToQueue}
+          onOpenFolder={openFolder}
+          onDeleteTracks={deleteTracks}
         />
       </div>
     {:else}
@@ -80,8 +116,8 @@
         tracks={$player.tracks}
         current={$player.current}
         playing={$player.playing}
-        onSelect={(index) => void playAt(index)}
-        onPlayAlbum={(indices) => void playAlbum(indices)}
+        onSelect={(index) => void service.playAt(index)}
+        onPlayAlbum={(indices) => void service.playAlbum(indices)}
       />
     {/if}
   {:else}
@@ -109,8 +145,8 @@
   bind:open={directoryDialogOpen}
   directories={$player.musicDirectories}
   onOpenChange={(open) => (directoryDialogOpen = open)}
-  onAddDirectory={(files) => addMusicDirectory(files)}
-  onRemoveDirectory={(id) => removeMusicDirectory(id)}
+  onAddDirectory={(files) => service.addMusicDirectory(files)}
+  onRemoveDirectory={(id) => service.removeMusicDirectory(id)}
 />
 
 <style>

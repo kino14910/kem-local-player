@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { Checkbox, ContextMenu, Toggle } from 'bits-ui';
+  import { AlertDialog, Checkbox, ContextMenu, Toggle } from 'bits-ui';
   import { createTable } from '@humanspeak/svelte-headless-table';
   import {
     addColumnOrder,
@@ -23,6 +23,12 @@
     moveColumnId,
     type PlaylistColumnId,
   } from './playlist-table.ts';
+  import {
+    rangeIds,
+    resolveContextTargets,
+    selectionRecord,
+    type DeleteTracksResult,
+  } from './playlist-actions.ts';
   import { hasSearchQuery, searchTracks } from './search-tracks.ts';
 
   interface Props {
@@ -33,13 +39,32 @@
     playing: boolean;
     /** Reserved search interface: filters the table without touching the playlist. */
     searchQuery?: string;
+    /** False when the host exposes no file bridge; file actions stay disabled. */
+    canManageFiles?: boolean;
     /** Receives the index of the track inside `tracks`, not the filtered row. */
     onPlay: (index: number) => void;
     /** Receives the ids currently selected in multi-select mode. */
     onSelectionChange?: (trackIds: string[]) => void;
+    /** Inserts the tracks after the playing track without interrupting it. */
+    onAddToQueue?: (trackIds: string[]) => void | Promise<void>;
+    /** Reveals one track's file in the OS file manager. */
+    onOpenFolder?: (trackId: string) => void | Promise<void>;
+    /** Moves the selected files to the OS trash and updates the library. */
+    onDeleteTracks?: (trackIds: string[]) => Promise<DeleteTracksResult>;
   }
 
-  let { tracks, current, playing, searchQuery = '', onPlay, onSelectionChange }: Props = $props();
+  let {
+    tracks,
+    current,
+    playing,
+    searchQuery = '',
+    canManageFiles = false,
+    onPlay,
+    onSelectionChange,
+    onAddToQueue,
+    onOpenFolder,
+    onDeleteTracks,
+  }: Props = $props();
 
   const SELECT_COLUMN: PlaylistColumnId = 'select';
   const ROW_HEIGHT = 48;
@@ -49,13 +74,32 @@
 
   let scrollEl = $state<HTMLElement | null>(null);
   let selectionMode = $state(false);
+  let selectionAnchorId = $state<string | null>(null);
   let menuColumnId = $state<PlaylistColumnId | null>(null);
   let dragColumnId = $state<string | null>(null);
   let dropColumnId = $state<string | null>(null);
+  /** Shift state captured on pointerdown; Bits UI toggles on click. */
+  let checkboxShift = $state(false);
+  let contextTargets = $state<Track[]>([]);
+  let actionNotice = $state<{ tone: 'success' | 'info' | 'error'; text: string } | null>(
+    null,
+  );
+  let pendingDelete = $state<Track[] | null>(null);
+  let deleteOpen = $state(false);
+  let deleting = $state(false);
 
   let visibleTracks = $derived(searchTracks(tracks, searchQuery));
   let currentTrackId = $derived(tracks[current]?.id ?? null);
   let indexById = $derived(new Map(tracks.map((track, index) => [track.id, index])));
+  let trackById = $derived(new Map(tracks.map((track) => [track.id, track])));
+  let canOpenFolder = $derived(
+    canManageFiles && contextTargets.length === 1 && !!contextTargets[0]?.file,
+  );
+  let canDelete = $derived(
+    canManageFiles &&
+      contextTargets.length > 0 &&
+      contextTargets.every((track) => !!track.file),
+  );
 
   function resizeOptions(id: PlaylistColumnId) {
     const meta = COLUMN_META[id];
@@ -186,8 +230,141 @@
     hiddenColumnIds.current = enabled
       ? hidden.filter((id) => id !== SELECT_COLUMN)
       : [...hidden, SELECT_COLUMN];
-    if (!enabled) selection.selectedDataIds.clear();
+    if (!enabled) {
+      selection.selectedDataIds.clear();
+      selectionAnchorId = null;
+      contextTargets = [];
+    }
     requestAnimationFrame(() => rebalanceTableWidth({ shrink: true }));
+  }
+
+  /** Rows in the order the table currently displays them (sorted, filtered). */
+  function rowOrderIds(): string[] {
+    return viewModel.current.rows.map((row) => row.original.id);
+  }
+
+  function applySelection(ids: readonly string[]) {
+    selection.selectedDataIds.current = selectionRecord(ids);
+  }
+
+  function selectRange(targetId: string) {
+    applySelection(rangeIds(rowOrderIds(), selectionAnchorId, targetId));
+  }
+
+  function handleCheckboxPointerDown(event: PointerEvent) {
+    checkboxShift = event.shiftKey;
+    event.stopPropagation();
+  }
+
+  function handleCheckedChange(trackId: string, checked: boolean) {
+    const shift = checkboxShift;
+    checkboxShift = false;
+    if (shift && selectionAnchorId) {
+      selectRange(trackId);
+      return;
+    }
+    const next = { ...selection.selectedDataIds.current };
+    if (checked) next[trackId] = true;
+    else delete next[trackId];
+    selection.selectedDataIds.current = next;
+    selectionAnchorId = trackId;
+  }
+
+  function handleRowClick(event: MouseEvent, trackId: string) {
+    if (!selectionMode || !event.shiftKey) return;
+    event.preventDefault();
+    selectRange(trackId);
+  }
+
+  function handleRowContextMenu(event: MouseEvent, track: Track) {
+    const targets = resolveContextTargets({
+      selectionMode,
+      targetId: track.id,
+    });
+    if (!targets.ids.length) {
+      // Multi-select mode keeps the pointer for range selection.
+      event.preventDefault();
+      return;
+    }
+    contextTargets = targets.ids
+      .map((id) => trackById.get(id))
+      .filter((entry): entry is Track => !!entry);
+    actionNotice = null;
+  }
+
+  async function addSelectedToQueue() {
+    const ids = contextTargets.map((track) => track.id);
+    if (!ids.length) return;
+    try {
+      await onAddToQueue?.(ids);
+      actionNotice = {
+        tone: 'success',
+        text: `已将 ${ids.length} 首歌曲插入播放队列，下一首播放。`,
+      };
+    } catch (error) {
+      actionNotice = { tone: 'error', text: `添加到播放队列失败：${errorText(error)}` };
+    }
+  }
+
+  async function openSelectedFolder() {
+    const target = contextTargets[0];
+    if (!target || contextTargets.length !== 1) return;
+    try {
+      await onOpenFolder?.(target.id);
+      actionNotice = { tone: 'info', text: `已在文件管理器中定位「${target.title}」。` };
+    } catch (error) {
+      actionNotice = { tone: 'error', text: `打开文件夹失败：${errorText(error)}` };
+    }
+  }
+
+  function requestDelete() {
+    if (!canDelete) return;
+    pendingDelete = [...contextTargets];
+    deleteOpen = true;
+  }
+
+  async function confirmDelete() {
+    if (!pendingDelete?.length || deleting) return;
+    deleting = true;
+    const targets = pendingDelete;
+    try {
+      const result = await onDeleteTracks?.(targets.map((track) => track.id));
+      if (result) {
+        const removed = new Set(result.removedIds);
+        if (removed.size) {
+          const next = { ...selection.selectedDataIds.current };
+          for (const id of removed) delete next[id];
+          selection.selectedDataIds.current = next;
+          if (selectionAnchorId && removed.has(selectionAnchorId)) selectionAnchorId = null;
+        }
+        if (!result.failures.length) {
+          actionNotice = {
+            tone: 'success',
+            text: `已将 ${result.removedIds.length} 个文件移到系统回收站${
+              result.missingCount ? `（其中 ${result.missingCount} 个已不存在）` : ''
+            }。`,
+          };
+        } else {
+          const first = result.failures[0];
+          actionNotice = {
+            tone: 'error',
+            text: `已删除 ${result.removedIds.length} 个文件，${result.failures.length} 个失败：${
+              first.message
+            }${result.failures.length > 1 ? '…' : ''}`,
+          };
+        }
+      }
+    } catch (error) {
+      actionNotice = { tone: 'error', text: `删除失败：${errorText(error)}` };
+    } finally {
+      deleting = false;
+      deleteOpen = false;
+      pendingDelete = null;
+    }
+  }
+
+  function errorText(error: unknown): string {
+    return error instanceof Error && error.message ? error.message : '未知错误';
   }
 
   function toggleColumn(id: PlaylistColumnId, visible: boolean) {
@@ -298,10 +475,13 @@
     );
   }
 
-  function trackContextColumn(event: MouseEvent) {
+  function trackContextTarget(event: MouseEvent) {
     const target = event.target as HTMLElement | null;
     const cell = target?.closest<HTMLElement>('th[data-col-id]');
     menuColumnId = (cell?.dataset.colId as PlaylistColumnId | undefined) ?? null;
+    if (cell) return;
+    // Blank table areas own no menu; the header and rows open theirs.
+    if (!target?.closest('tr[data-row-id]')) event.preventDefault();
   }
 
   function startColumnDrag(event: DragEvent, id: string) {
@@ -363,12 +543,24 @@
     </div>
   </div>
 
+  {#if actionNotice}
+    <p
+      class="action-notice"
+      data-tone={actionNotice.tone}
+      data-testid="playlist-action-notice"
+      role="status"
+      aria-live="polite"
+    >
+      {actionNotice.text}
+    </p>
+  {/if}
+
   <div
     class="library table-wrap playlist-scroll min-h-0 flex-1"
     data-testid="playlist-scroll"
     bind:this={scrollEl}
     use:virtualScroll
-    oncontextmenucapture={trackContextColumn}
+    oncontextmenucapture={trackContextTarget}
   >
     <table
       class="table playlist-table"
@@ -513,131 +705,215 @@
         </ContextMenu.Content>
       </ContextMenu.Root>
 
-      <tbody {...viewModel.current.tableBodyAttrs}>
-        {#if topSpacerHeight.current > 0}
-          <tr class="spacer-row" aria-hidden="true">
-            <td colspan={visibleColumnCount} style:height="{topSpacerHeight.current}px"></td>
-          </tr>
-        {/if}
-
-        {#each viewModel.current.pageRows as row (row.id)}
-          {@const track = row.original}
-          {@const rowIndex = indexById.get(track.id)}
-          {@const isCurrent = track.id === currentTrackId}
-          {@const virtualRow = row.current.props.virtualScroll}
-          {@const rowState = selection.getRowState(row)}
-          {@const selected = selectionMode && rowState.isSelected.current}
-          <tr
-            {...row.current.attrs}
-            class={[
-              'data-row',
-              {
-                striped: virtualRow.virtualIndex % 2 === 1,
-                selected,
-                current: isCurrent,
-              },
-            ]}
-            aria-current={isCurrent ? 'true' : undefined}
-            data-row-id={track.id}
-            use:measureRowAction={row.id}
-            ondblclick={() => playRow(rowIndex)}
-          >
-            {#each row.cells as cell (cell.id)}
-              {@const columnId = cell.id as PlaylistColumnId}
-              <td
-                {...cell.current.attrs}
-                class={['playlist-td', `col-${columnId}`]}
-                data-col-id={cell.id}
-              >
-                {#if columnId === SELECT_COLUMN}
-                  <Checkbox.Root
-                    class="row-check"
-                    checked={rowState.isSelected.current}
-                    onCheckedChange={(checked) => {
-                      rowState.isSelected.current = checked;
-                    }}
-                    onpointerdown={(event) => event.stopPropagation()}
-                    onclick={(event) => event.stopPropagation()}
-                    ondblclick={(event) => event.stopPropagation()}
-                    aria-label={`选择 ${track.title}`}
-                  >
-                    {#snippet children({ checked })}
-                      <span
-                        class="check-box"
-                        data-state={checked ? 'checked' : 'unchecked'}
-                        aria-hidden="true"
-                      >
-                        {#if checked}
-                          <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
-                            <path d="M9,16.17L4.83,12l-1.42,1.41L9,19L21,7l-1.41,-1.41z" />
-                          </svg>
-                        {/if}
-                      </span>
-                    {/snippet}
-                  </Checkbox.Root>
-                {:else if columnId === 'index'}
-                  {#if isCurrent}
-                    <PlayingIndicator {playing} />
-                  {:else}
-                    {(rowIndex ?? 0) + 1}
-                  {/if}
-                {:else if columnId === 'cover'}
-                  {#if track.cover}
-                    <img
-                      class="cover size-9 rounded-lg object-cover shadow-[inset_0_1px_rgb(255_255_255/0.18)]"
-                      src={track.cover}
-                      alt="{track.title} 专辑封面"
-                      loading="lazy"
-                      decoding="async"
-                    />
-                  {:else}
-                    <span
-                      class="cover inline-grid size-9 place-items-center rounded-lg text-white/92 shadow-[inset_0_1px_rgb(255_255_255/0.18)]"
-                      data-tone={(rowIndex ?? 0) % 3}
-                      aria-hidden="true"
-                    >
-                      <Icon name="music" size={18} />
-                    </span>
-                  {/if}
-                {:else if columnId === 'title'}
-                  <span class="cell-title" class:current={isCurrent} title={track.title}>
-                    {track.title}
-                  </span>
-                {:else if columnId === 'album'}
-                  <span class="cell-muted" title={track.album || undefined}>
-                    {track.album || '—'}
-                  </span>
-                {:else if columnId === 'artist'}
-                  <span class="cell-muted" title={track.artist}>{track.artist}</span>
-                {:else if columnId === 'duration'}
-                  <span class="cell-duration">{formatDuration(track.duration)}</span>
-                {/if}
-              </td>
-            {/each}
-          </tr>
-        {/each}
-
-        {#if visibleTracks.length === 0}
-          <tr class="empty-row">
-            <td colspan={visibleColumnCount}>
-              {#if hasSearchQuery(searchQuery)}
-                没有匹配「{searchQuery.trim()}」的曲目
-              {:else}
-                曲库中还没有可显示的曲目
+      <ContextMenu.Root>
+        <ContextMenu.Trigger disabled={selectionMode}>
+          {#snippet child({ props })}
+            <tbody {...viewModel.current.tableBodyAttrs} {...props}>
+              {#if topSpacerHeight.current > 0}
+                <tr class="spacer-row" aria-hidden="true">
+                  <td colspan={visibleColumnCount} style:height="{topSpacerHeight.current}px"></td>
+                </tr>
               {/if}
-            </td>
-          </tr>
-        {/if}
 
-        {#if bottomSpacerHeight.current > 0}
-          <tr class="spacer-row" aria-hidden="true">
-            <td colspan={visibleColumnCount} style:height="{bottomSpacerHeight.current}px"></td>
-          </tr>
-        {/if}
-      </tbody>
+              {#each viewModel.current.pageRows as row (row.id)}
+                {@const track = row.original}
+                {@const rowIndex = indexById.get(track.id)}
+                {@const isCurrent = track.id === currentTrackId}
+                {@const virtualRow = row.current.props.virtualScroll}
+                {@const rowState = selection.getRowState(row)}
+                {@const selected = selectionMode && rowState.isSelected.current}
+                <tr
+                  {...row.current.attrs}
+                  class={[
+                    'data-row',
+                    {
+                      striped: virtualRow.virtualIndex % 2 === 1,
+                      selected,
+                      current: isCurrent,
+                    },
+                  ]}
+                  aria-current={isCurrent ? 'true' : undefined}
+                  data-row-id={track.id}
+                  use:measureRowAction={row.id}
+                  onclick={(event) => handleRowClick(event, track.id)}
+                  oncontextmenu={(event) => handleRowContextMenu(event, track)}
+                  ondblclick={() => playRow(rowIndex)}
+                >
+                  {#each row.cells as cell (cell.id)}
+                    {@const columnId = cell.id as PlaylistColumnId}
+                    <td
+                      {...cell.current.attrs}
+                      class={['playlist-td', `col-${columnId}`]}
+                      data-col-id={cell.id}
+                    >
+                      {#if columnId === SELECT_COLUMN}
+                        <Checkbox.Root
+                          class="row-check"
+                          checked={rowState.isSelected.current}
+                          onCheckedChange={(checked) => handleCheckedChange(track.id, checked)}
+                          onpointerdown={handleCheckboxPointerDown}
+                          onclick={(event) => event.stopPropagation()}
+                          ondblclick={(event) => event.stopPropagation()}
+                          aria-label={`选择 ${track.title}`}
+                        >
+                          {#snippet children({ checked })}
+                            <span
+                              class="check-box"
+                              data-state={checked ? 'checked' : 'unchecked'}
+                              aria-hidden="true"
+                            >
+                              {#if checked}
+                                <svg
+                                  viewBox="0 0 24 24"
+                                  width="12"
+                                  height="12"
+                                  fill="currentColor"
+                                >
+                                  <path d="M9,16.17L4.83,12l-1.42,1.41L9,19L21,7l-1.41,-1.41z" />
+                                </svg>
+                              {/if}
+                            </span>
+                          {/snippet}
+                        </Checkbox.Root>
+                      {:else if columnId === 'index'}
+                        {#if isCurrent}
+                          <PlayingIndicator {playing} />
+                        {:else}
+                          {(rowIndex ?? 0) + 1}
+                        {/if}
+                      {:else if columnId === 'cover'}
+                        {#if track.cover}
+                          <img
+                            class="cover size-9 rounded-lg object-cover shadow-[inset_0_1px_rgb(255_255_255/0.18)]"
+                            src={track.cover}
+                            alt="{track.title} 专辑封面"
+                            loading="lazy"
+                            decoding="async"
+                          />
+                        {:else}
+                          <span
+                            class="cover inline-grid size-9 place-items-center rounded-lg text-white/92 shadow-[inset_0_1px_rgb(255_255_255/0.18)]"
+                            data-tone={(rowIndex ?? 0) % 3}
+                            aria-hidden="true"
+                          >
+                            <Icon name="music" size={18} />
+                          </span>
+                        {/if}
+                      {:else if columnId === 'title'}
+                        <span class="cell-title" class:current={isCurrent} title={track.title}>
+                          {track.title}
+                        </span>
+                      {:else if columnId === 'album'}
+                        <span class="cell-muted" title={track.album || undefined}>
+                          {track.album || '—'}
+                        </span>
+                      {:else if columnId === 'artist'}
+                        <span class="cell-muted" title={track.artist}>{track.artist}</span>
+                      {:else if columnId === 'duration'}
+                        <span class="cell-duration">{formatDuration(track.duration)}</span>
+                      {/if}
+                    </td>
+                  {/each}
+                </tr>
+              {/each}
+
+              {#if visibleTracks.length === 0}
+                <tr class="empty-row">
+                  <td colspan={visibleColumnCount}>
+                    {#if hasSearchQuery(searchQuery)}
+                      没有匹配「{searchQuery.trim()}」的曲目
+                    {:else}
+                      曲库中还没有可显示的曲目
+                    {/if}
+                  </td>
+                </tr>
+              {/if}
+
+              {#if bottomSpacerHeight.current > 0}
+                <tr class="spacer-row" aria-hidden="true">
+                  <td colspan={visibleColumnCount} style:height="{bottomSpacerHeight.current}px"></td>
+                </tr>
+              {/if}
+            </tbody>
+          {/snippet}
+        </ContextMenu.Trigger>
+        <ContextMenu.Content
+          class="playlist-menu track-menu"
+          data-testid="track-context-menu"
+        >
+          <ContextMenu.Item class="menu-item" onSelect={() => void addSelectedToQueue()}>
+            添加到播放队列
+          </ContextMenu.Item>
+          <ContextMenu.Item
+            class="menu-item"
+            disabled={!canOpenFolder}
+            title={!canManageFiles
+              ? '当前宿主不支持文件操作'
+              : contextTargets.length > 1
+                ? '多选时无法定位单个文件'
+                : undefined}
+            onSelect={() => void openSelectedFolder()}
+          >
+            打开文件夹
+          </ContextMenu.Item>
+          <ContextMenu.Separator class="menu-separator" />
+          <ContextMenu.Item
+            class="menu-item danger-item"
+            disabled={!canDelete}
+            title={!canManageFiles ? '当前宿主不支持文件操作' : undefined}
+            onSelect={() => requestDelete()}
+          >
+            从本地磁盘中删除
+          </ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Root>
     </table>
   </div>
 </div>
+
+<AlertDialog.Root
+  bind:open={deleteOpen}
+  onOpenChange={(open) => {
+    deleteOpen = open;
+    if (!open && !deleting) pendingDelete = null;
+  }}
+>
+  <AlertDialog.Portal>
+    <AlertDialog.Overlay class="track-delete-overlay" />
+    <AlertDialog.Content
+      class="track-delete-panel"
+      data-testid="track-delete-dialog"
+    >
+      <AlertDialog.Title class="track-delete-title">
+        从本地磁盘删除 {pendingDelete?.length ?? 0} 首歌曲？
+      </AlertDialog.Title>
+      <AlertDialog.Description class="track-delete-description">
+        文件会移动到系统回收站，可以从回收站恢复；曲库中的记录会同步移除。
+      </AlertDialog.Description>
+      {#if pendingDelete?.length}
+        <p class="track-delete-name">
+          {pendingDelete
+            .slice(0, 3)
+            .map((track) => track.title)
+            .join('、')}{pendingDelete.length > 3 ? ` 等 ${pendingDelete.length} 首` : ''}
+        </p>
+      {/if}
+      <div class="track-delete-actions">
+        <AlertDialog.Cancel class="track-delete-cancel" disabled={deleting}>
+          取消
+        </AlertDialog.Cancel>
+        <button
+          type="button"
+          class="track-delete-confirm"
+          disabled={deleting}
+          onclick={() => void confirmDelete()}
+        >
+          {deleting ? '删除中…' : '移到回收站'}
+        </button>
+      </div>
+    </AlertDialog.Content>
+  </AlertDialog.Portal>
+</AlertDialog.Root>
 
 <style>
   .playlist-toolbar {
@@ -661,6 +937,32 @@
     align-items: center;
     gap: 0.6rem;
     margin-left: auto;
+  }
+
+  .action-notice {
+    margin: 0;
+    padding: 0.45rem 0.7rem;
+    border: 1px solid light-dark(var(--color-surface-200), var(--color-surface-700));
+    border-radius: 0.6rem;
+    font-size: 0.74rem;
+    line-height: 1.5;
+  }
+
+  .action-notice[data-tone='success'] {
+    border-color: color-mix(in srgb, var(--color-primary-500) 38%, transparent);
+    background: color-mix(in srgb, var(--color-primary-500) 10%, transparent);
+    color: light-dark(var(--color-primary-700), var(--color-primary-300));
+  }
+
+  .action-notice[data-tone='info'] {
+    background: light-dark(var(--color-surface-100), var(--color-surface-800));
+    color: var(--muted);
+  }
+
+  .action-notice[data-tone='error'] {
+    border-color: color-mix(in srgb, var(--color-error-500) 42%, transparent);
+    background: color-mix(in srgb, var(--color-error-500) 10%, transparent);
+    color: light-dark(var(--color-error-700), var(--color-error-300));
   }
 
   /* Classes handed to Bits UI components live outside this component's scope. */
@@ -991,6 +1293,108 @@
     height: 1px;
     margin: 0.3rem 0.25rem;
     background: light-dark(var(--color-surface-200), var(--color-surface-700));
+  }
+
+  :global(.playlist-menu .danger-item) {
+    color: light-dark(var(--color-error-600), var(--color-error-400));
+  }
+
+  :global(.track-delete-overlay) {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    background: rgb(0 0 0 / 0.55);
+    backdrop-filter: blur(2px);
+  }
+
+  :global(.track-delete-panel) {
+    position: fixed;
+    inset: 0;
+    z-index: 71;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    width: min(26rem, calc(100vw - 2rem));
+    height: fit-content;
+    margin: auto;
+    padding: 1.1rem 1.2rem;
+    border: 1px solid light-dark(var(--color-surface-200), var(--color-surface-700));
+    border-radius: 1rem;
+    background: light-dark(var(--color-surface-50), var(--color-surface-900));
+    box-shadow: 0 28px 64px -24px rgb(0 0 0 / 0.5);
+    color: light-dark(var(--color-surface-950), var(--color-surface-50));
+    outline: none;
+  }
+
+  :global(.track-delete-title) {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 750;
+  }
+
+  :global(.track-delete-description) {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.8rem;
+    line-height: 1.6;
+  }
+
+  :global(.track-delete-name) {
+    margin: 0;
+    padding: 0.45rem 0.6rem;
+    border-radius: 0.5rem;
+    background: light-dark(var(--color-surface-100), var(--color-surface-800));
+    color: light-dark(var(--color-surface-800), var(--color-surface-100));
+    font-size: 0.78rem;
+    line-height: 1.5;
+  }
+
+  :global(.track-delete-actions) {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+  }
+
+  :global(.track-delete-cancel),
+  :global(.track-delete-confirm) {
+    min-height: 2rem;
+    padding: 0 0.8rem;
+    border-radius: 0.55rem;
+    font-size: 0.78rem;
+    font-weight: 650;
+    cursor: pointer;
+  }
+
+  :global(.track-delete-cancel) {
+    border: 1px solid light-dark(var(--color-surface-300), var(--color-surface-700));
+    background: transparent;
+    color: light-dark(var(--color-surface-800), var(--color-surface-100));
+  }
+
+  :global(.track-delete-cancel:hover:not(:disabled)) {
+    border-color: var(--color-primary-500);
+  }
+
+  :global(.track-delete-confirm) {
+    border: 0;
+    background: var(--color-error-500);
+    color: white;
+  }
+
+  :global(.track-delete-confirm:hover:not(:disabled)) {
+    background: var(--color-error-600);
+  }
+
+  :global(.track-delete-cancel:disabled),
+  :global(.track-delete-confirm:disabled) {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  :global(.track-delete-cancel:focus-visible),
+  :global(.track-delete-confirm:focus-visible) {
+    outline: 2px solid var(--color-primary-500);
+    outline-offset: 2px;
   }
 
   @media (prefers-reduced-motion: reduce) {

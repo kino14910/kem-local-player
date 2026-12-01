@@ -52,13 +52,30 @@ test('the dialog is styled with Tailwind utilities and theme-aware CSS', async (
   assert.match(source, /prefers-reduced-motion/);
 });
 
+test('the dialog accepts dropped folders through the shared import path', async () => {
+  const source = await readFile(dialogUrl, 'utf8');
+
+  for (const handler of ['ondragenter', 'ondragover', 'ondragleave', 'ondrop']) {
+    assert.match(source, new RegExp(`${handler}=\\{`), `Missing ${handler}`);
+  }
+  assert.match(source, /collectDroppedFolders/);
+  assert.match(source, /data-testid="music-directory-drop-zone"/);
+  assert.match(source, /onAddDirectory\(files\)/, 'drops reuse the library import callback');
+  assert.match(source, /event\.preventDefault\(\)/, 'browser drop defaults are cancelled');
+  assert.match(source, /dragDepth = 0/, 'drag state resets when the dialog closes');
+  assert.match(source, /session \+= 1/, 'in-flight drops are scoped to the open session');
+  assert.match(source, /readingDrop/);
+  assert.doesNotMatch(source, /File\.path\b|webUtils|getPathForFile/);
+  assert.doesNotMatch(source, /from 'electron'|require\('electron'\)|require\('node:fs'\)/);
+});
+
 test('PlayerMain delegates directory management to the dialog', async () => {
   const source = await readFile(playerUrl, 'utf8');
 
   assert.match(source, /import MusicDirectoryDialog from '\.\/MusicDirectoryDialog\.svelte'/);
   assert.match(source, /<MusicDirectoryDialog[\s\S]*?directories=\{\$player\.musicDirectories\}/);
-  assert.match(source, /onAddDirectory=\{\(files\) => addMusicDirectory\(files\)\}/);
-  assert.match(source, /onRemoveDirectory=\{\(id\) => removeMusicDirectory\(id\)\}/);
+  assert.match(source, /onAddDirectory=\{\(files\) => service\.addMusicDirectory\(files\)\}/);
+  assert.match(source, /onRemoveDirectory=\{\(id\) => service\.removeMusicDirectory\(id\)\}/);
   assert.equal((source.match(/管理音乐目录/g) ?? []).length, 2, 'Header and empty state share the entry');
   assert.doesNotMatch(source, /FileUpload|添加音乐文件夹|selectFolder/);
 });

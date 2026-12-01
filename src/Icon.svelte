@@ -21,7 +21,7 @@
     music2: 'M3.18,19.83Q2,18.65 2,17t1.18-2.83T6,13q0.58,0 1.06,0.14T8,13.55V5.85Q8,5.47 8.24,5.19T8.83,4.85l10-1.65q0.45-0.07 0.81,0.21T20,4.17V15q0,1.65-1.18,2.82T16,19t-2.82-1.18T12,15t1.18-2.83T16,11q0.57,0 1.06,0.14T18,11.55V7.43L10,9v8q0,1.65-1.17,2.82T6,21T3.18,19.83Z'
   } as const;
 
-  let { name = 'music2', size = 24 }: { name: keyof typeof paths; size?: number } = $props();
+  let { name = 'music2', size = 24 }: { name?: keyof typeof paths; size?: number } = $props();
 </script>
 
 <svg

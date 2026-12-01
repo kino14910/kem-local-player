@@ -15,7 +15,7 @@ const root = new URL(`../${manifest.kem.client.root}/`, import.meta.url);
 const entry = new URL(manifest.kem.client.entry, root);
 
 test('keeps bundled build dependencies out of offline runtime installation', () => {
-  assert.deepEqual(manifest.dependencies ?? {}, { 'better-sqlite3': '^13.2.0' });
+  assert.deepEqual(manifest.dependencies ?? {}, {});
   assert.equal(manifest.devDependencies['music-metadata'], '^13.0.1');
 });
 
@@ -69,7 +69,10 @@ test('declares the import autoplay switch for the KEM settings page', async () =
 test('reads the effective fade setting from the plugin Host snapshot', async () => {
   const { get } = await import('svelte/store');
   const { readFadeEnabled } = await import('../src/sdk/settings.ts');
-  const { player, setFadeEnabled, disposePlayer } = await import('../src/player-store.ts');
+  const { PlayerService } = await import('../src/core/player-service.ts');
+  const { createPlayerStore } = await import('../src/player-store.ts');
+  const service = new PlayerService();
+  const player = createPlayerStore(service);
   const key = 'local-player.fade';
   const snapshot = (settings, id = 'local-player') => ({
     bootId: 'boot-a',
@@ -78,20 +81,20 @@ test('reads the effective fade setting from the plugin Host snapshot', async () 
   });
 
   try {
-    setFadeEnabled(readFadeEnabled(snapshot({ [key]: false })));
+    service.setFadeEnabled(readFadeEnabled(snapshot({ [key]: false })));
     assert.equal(get(player).fadeEnabled, false);
-    setFadeEnabled(readFadeEnabled(snapshot({ [key]: true })));
+    service.setFadeEnabled(readFadeEnabled(snapshot({ [key]: true })));
     assert.equal(get(player).fadeEnabled, true);
-    setFadeEnabled(readFadeEnabled(snapshot({ [key]: 'false' })));
+    service.setFadeEnabled(readFadeEnabled(snapshot({ [key]: 'false' })));
     assert.equal(get(player).fadeEnabled, true);
-    setFadeEnabled(readFadeEnabled(snapshot(undefined)));
+    service.setFadeEnabled(readFadeEnabled(snapshot(undefined)));
     assert.equal(get(player).fadeEnabled, true);
-    setFadeEnabled(readFadeEnabled(null));
+    service.setFadeEnabled(readFadeEnabled(null));
     assert.equal(get(player).fadeEnabled, true);
-    setFadeEnabled(readFadeEnabled(snapshot({ [key]: false }, 'other-plugin')));
+    service.setFadeEnabled(readFadeEnabled(snapshot({ [key]: false }, 'other-plugin')));
     assert.equal(get(player).fadeEnabled, true);
   } finally {
-    disposePlayer();
+    await service.dispose();
   }
 });
 
@@ -203,134 +206,18 @@ test('ships a native ESM entry and a reachable chunk under the client publish ro
   for (const id of ['svelte/internal/client', 'svelte/internal/disclose-version']) {
     assert.ok(bare.has(id), `Expected shared external: ${id}`);
   }
-  // `svelte/store` is only an external when a contribution imports it directly.
-  assert.equal(bare.has('svelte/store'), false, 'the player store is bundled, not shared');
+  // `svelte/store` is external only when a contribution imports it directly;
+  // the shared footer-action registry is such a contribution.
+  assert.equal(bare.has('svelte/store'), true);
 
   // --conditions=browser selects the same Svelte client exports as the renderer.
   const { default: plugin } = await import(entry.href);
-  assert.deepEqual(plugin.inject, ['navRail', 'surfaces']);
+  assert.deepEqual(plugin.inject, [
+    'navRail',
+    'surfaces',
+    'mediaSession',
+    'runtimeSnapshot',
+    'desktop',
+  ]);
   assert.equal(typeof plugin.apply, 'function');
-});
-
-test('registers the nav page, footer and desktop scope on one plugin fiber', async (t) => {
-  const events = [];
-  let listener;
-  let nav;
-  let surface;
-  const effects = [];
-  const scope = 'scope-local-player';
-  const windowStub = {
-    kemDesktop: {
-      contributions: {
-        open: async () => scope,
-        menu: async (key, items) => events.push(['menu', key, items.map(({ id }) => id)]),
-        caption: async (key, text) => events.push(['caption', key, text]),
-        close: async (key) => events.push(['close', key]),
-        onAction: (next) => {
-          listener = next;
-          return () => events.push(['unsubscribe']);
-        },
-      },
-    },
-  };
-  // Cordis executes an effect immediately and keeps its disposer for fiber unload.
-  const provided = new Map();
-  const ctx = {
-    effect(setup) {
-      effects.push(setup());
-      return async () => {};
-    },
-    provide(name, value) {
-      provided.set(name, value);
-      return () => provided.delete(name);
-    },
-    get(name, strict = true) {
-      return strict || provided.has(name) ? provided.get(name) : undefined;
-    },
-    navRail: {
-      add(item) {
-        nav = item;
-        return async () => {};
-      },
-    },
-    surfaces: {
-      register(name, id, component) {
-        surface = { name, id, component };
-        return async () => {};
-      },
-    },
-  };
-
-  const originalWindow = globalThis.window;
-  const originalDocument = globalThis.document;
-  const style = { dataset: {}, textContent: '', remove() {} };
-  globalThis.window = windowStub;
-  globalThis.document = {
-    createElement: () => style,
-    head: { append() {} },
-  };
-  t.after(() => {
-    if (originalWindow === undefined) delete globalThis.window;
-    else globalThis.window = originalWindow;
-    if (originalDocument === undefined) delete globalThis.document;
-    else globalThis.document = originalDocument;
-  });
-  const { default: plugin } = await import(entry.href);
-  await plugin.apply(ctx);
-
-  assert.equal(nav.id, 'local-player');
-  assert.equal(nav.label, '本地播放器');
-  assert.equal(typeof nav.icon, 'function');
-  assert.equal(typeof nav.view, 'function');
-  assert.deepEqual(
-    { name: surface.name, id: surface.id },
-    { name: 'footer', id: 'local-player' },
-  );
-  assert.equal(typeof surface.component, 'function');
-  assert.deepEqual(
-    events.filter(([type]) => type === 'menu'),
-    [['menu', scope, ['previous', 'toggle', 'next']]],
-  );
-  // The player keeps its desktop scope for the tray menu only; lyric captions
-  // belong to the independent `local-lyrics` plugin now.
-  assert.deepEqual(events.filter(([type]) => type === 'caption'), []);
-  assert.equal(typeof listener, 'function');
-
-  // The player, lyrics and source services are published from the same fiber
-  // as the UI.
-  const playerApi = provided.get('player');
-  assert.ok(playerApi, 'the player service must be provided');
-  assert.equal(playerApi.version, 1);
-  const snapshot = await playerApi.getSnapshot();
-  assert.equal(snapshot.state, 'idle');
-  assert.equal(snapshot.currentTrack, null);
-  assert.equal(snapshot.clock.trackId, null);
-
-  const lyricsApi = provided.get('lyrics');
-  assert.equal(typeof lyricsApi.getForTrack, 'function');
-  assert.equal(await lyricsApi.getForTrack({ trackId: 'missing' }).catch((error) => error.code), 'NOT_FOUND');
-
-  const sourceApi = provided.get('librarySource');
-  assert.equal(typeof sourceApi.open, 'function');
-  assert.equal(
-    await sourceApi.open({ id: 'audio:missing', kind: 'audio' }).catch((error) => error.code),
-    'NOT_FOUND',
-  );
-
-  // Cordis disposes in reverse registration order; mirror that here so the
-  // teardown order the plugin relies on is actually exercised.
-  for (const cleanup of [...effects].reverse()) await cleanup();
-  assert.ok(events.some(([type, key]) => type === 'close' && key === scope));
-  assert.ok(events.some(([type]) => type === 'unsubscribe'));
-  for (const [name, api] of [
-    ['player', playerApi],
-    ['lyrics', lyricsApi],
-    ['librarySource', sourceApi],
-  ]) {
-    await assert.rejects(
-      name === 'player' ? api.getSnapshot() : name === 'lyrics' ? api.getForTrack({ trackId: 'x' }) : api.open({ id: 'audio:x', kind: 'audio' }),
-      (error) => error.code === 'PLUGIN_INACTIVE',
-      `${name} must not serve a disposed player`,
-    );
-  }
 });

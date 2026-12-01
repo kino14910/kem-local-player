@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { Dialog } from 'bits-ui';
   import { FileUpload } from '@skeletonlabs/skeleton-svelte';
   import Icon from './Icon.svelte';
+  import { collectDroppedFolders, type DirectoryDrop } from './music-directory-drop.ts';
   import type { DirectoryImportResult, MusicDirectory } from './player-store.ts';
 
   let {
@@ -26,12 +28,42 @@
   let confirmingId = $state<string | null>(null);
   let notice = $state<Notice | null>(null);
   let contentEl = $state<HTMLDivElement | null>(null);
+  /** Nested dragenter/dragleave pairs; only zero means the pointer left the dialog. */
+  let dragDepth = $state(0);
+  let readingDrop = $state(false);
+  let disposed = false;
+  /** Bumped on close/unmount so in-flight drops never write into a new session. */
+  let session = 0;
+
+  let dropActive = $derived(dragDepth > 0 && !pending && !readingDrop);
 
   // Reopening the dialog starts from a clean slate instead of a stale notice.
   $effect(() => {
     if (open) return;
     confirmingId = null;
     notice = null;
+    dragDepth = 0;
+    readingDrop = false;
+    session += 1;
+  });
+
+  // A modal owns the window: OS file drops must never navigate the page.
+  $effect(() => {
+    if (!open) return;
+    const prevent = (event: DragEvent) => {
+      if (hasFiles(event.dataTransfer)) event.preventDefault();
+    };
+    window.addEventListener('dragover', prevent);
+    window.addEventListener('drop', prevent);
+    return () => {
+      window.removeEventListener('dragover', prevent);
+      window.removeEventListener('drop', prevent);
+    };
+  });
+
+  onDestroy(() => {
+    disposed = true;
+    session += 1;
   });
 
   let importing = $derived(directories.some((directory) => directory.status === 'importing'));
@@ -67,20 +99,131 @@
     };
   }
 
-  async function acceptFolder({ files }: { files: File[] }) {
-    if (!files.length || pending) return;
+  function mergeNotice(summary: Notice, issues: Notice[]): Notice {
+    if (!issues.length) return summary;
+    const failed = summary.tone === 'error' || issues.some((issue) => issue.tone === 'error');
+    return {
+      tone: failed ? 'error' : summary.tone === 'success' ? 'info' : summary.tone,
+      text: [summary.text, ...issues.map((issue) => issue.text)].join(' '),
+    };
+  }
+
+  function describeDropIssues(drop: DirectoryDrop): Notice[] {
+    const issues: Notice[] = [];
+    if (drop.rejectedFiles.length) {
+      issues.push({
+        tone: 'info',
+        text: `只能添加文件夹，已忽略普通文件：${listNames(drop.rejectedFiles)}。`,
+      });
+    }
+    if (drop.failures.length) {
+      const shown = drop.failures
+        .slice(0, 3)
+        .map((failure) => `「${failure.path}」（${failure.reason}）`)
+        .join('、');
+      const rest = drop.failures.length > 3 ? ` 等 ${drop.failures.length} 项` : '';
+      issues.push({ tone: 'error', text: `部分目录无法读取：${shown}${rest}。` });
+    }
+    if (drop.emptyFolders.length) {
+      issues.push({
+        tone: 'info',
+        text: `「${drop.emptyFolders.join('」「')}」中没有找到可导入的文件。`,
+      });
+    }
+    if (drop.unresolved) {
+      issues.push({ tone: 'error', text: `${drop.unresolved} 个拖入项无法识别，已跳过。` });
+    }
+    return issues;
+  }
+
+  function listNames(names: string[], limit = 3): string {
+    const shown = names.slice(0, limit).join('、');
+    return names.length > limit ? `${shown} 等 ${names.length} 个` : shown;
+  }
+
+  function errorText(error: unknown): string {
+    return error instanceof Error && error.message ? error.message : '未知错误';
+  }
+
+  function hasFiles(transfer: DataTransfer | null): boolean {
+    return !!transfer && Array.from(transfer.types).includes('Files');
+  }
+
+  function handleDragEnter(event: DragEvent) {
+    if (!hasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepth += 1;
+  }
+
+  function handleDragOver(event: DragEvent) {
+    if (!hasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = pending || readingDrop ? 'none' : 'copy';
+    }
+  }
+
+  function handleDragLeave() {
+    if (!dragDepth) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+  }
+
+  async function handleDrop(event: DragEvent) {
+    event.preventDefault();
+    dragDepth = 0;
+    const transfer = event.dataTransfer;
+    if (!transfer || !hasFiles(transfer)) return;
+    if (pending || readingDrop) {
+      notice = { tone: 'info', text: '正在处理上一批目录，请稍候。' };
+      return;
+    }
+
+    const epoch = session;
+    readingDrop = true;
+    notice = null;
+    try {
+      const drop = await collectDroppedFolders(transfer);
+      if (epoch !== session) return;
+      readingDrop = false;
+      const issues = describeDropIssues(drop);
+      const files = drop.folders.flatMap((folder) => folder.files);
+      if (!files.length) {
+        notice = {
+          tone: issues.some((issue) => issue.tone === 'error') ? 'error' : 'info',
+          text: issues.map((issue) => issue.text).join(' ') || '没有读取到可添加的音乐目录。',
+        };
+        return;
+      }
+      await runImport(files, issues, epoch);
+    } catch (error) {
+      if (epoch === session) {
+        notice = { tone: 'error', text: `读取拖入的文件夹失败：${errorText(error)}` };
+      }
+    } finally {
+      if (epoch === session && !disposed) readingDrop = false;
+    }
+  }
+
+  /** The picker and drops share this runner; validation lives in the library. */
+  async function runImport(files: File[], issues: Notice[], epoch: number) {
+    if (!files.length) return;
     pending = true;
     notice = null;
     try {
-      notice = summarize(await onAddDirectory(files));
+      const results = await onAddDirectory(files);
+      if (epoch === session) notice = mergeNotice(summarize(results), issues);
     } catch (error) {
-      notice = {
-        tone: 'error',
-        text: `添加目录失败：${error instanceof Error && error.message ? error.message : '未知错误'}`,
-      };
+      if (epoch === session) {
+        notice = { tone: 'error', text: `添加目录失败：${errorText(error)}` };
+      }
     } finally {
-      pending = false;
+      if (!disposed) pending = false;
     }
+  }
+
+  async function acceptFolder({ files }: { files: File[] }) {
+    if (!files.length || pending || readingDrop) return;
+    await runImport(files, [], session);
   }
 
   async function remove(directory: MusicDirectory) {
@@ -109,12 +252,43 @@
       bind:ref={contentEl}
       class="md-panel fixed inset-0 z-50 m-auto flex h-fit max-h-[min(38rem,calc(100vh-2rem))] w-[min(40rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border outline-none"
       tabindex={-1}
+      ondragenter={handleDragEnter}
+      ondragover={handleDragOver}
+      ondragleave={handleDragLeave}
+      ondrop={handleDrop}
       onOpenAutoFocus={(event) => {
         if (!contentEl) return;
         event.preventDefault();
         contentEl.focus();
       }}
     >
+      {#if dropActive || readingDrop}
+        <div
+          class="md-drop pointer-events-none absolute inset-2 z-20 grid place-items-center px-6 text-center"
+          data-testid="music-directory-drop-zone"
+          data-phase={readingDrop ? 'reading' : 'dragging'}
+          role="status"
+          aria-live="polite"
+        >
+          <div class="flex flex-col items-center gap-2">
+            <span class="md-tile grid size-12 place-items-center rounded-full" aria-hidden="true">
+              <Icon name="folder" size={24} />
+            </span>
+            <p class="m-0 text-[0.95rem] font-semibold">
+              {readingDrop ? '正在读取文件夹…' : '松开鼠标即可添加文件夹'}
+            </p>
+            <p class="md-muted m-0 max-w-[22rem] text-[0.78rem] leading-[1.6]">
+              {readingDrop
+                ? '正在枚举目录中的文件，请稍候。'
+                : '支持一次拖入多个文件夹，普通文件会被忽略。'}
+            </p>
+            {#if readingDrop}
+              <span class="md-spinner" aria-hidden="true"></span>
+            {/if}
+          </div>
+        </div>
+      {/if}
+
       <header class="md-border flex items-start justify-between gap-4 border-b px-5 py-4">
         <div class="min-w-0">
           <Dialog.Title class="m-0 text-[1.05rem] font-bold">管理音乐目录</Dialog.Title>
@@ -137,10 +311,10 @@
         >
           <FileUpload.Trigger
             class="md-primary inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[0.78rem] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={pending}
+            disabled={pending || readingDrop}
           >
             <Icon name="plus" size={16} />
-            {pending ? '导入中…' : '添加音乐目录'}
+            {readingDrop ? '读取中…' : pending ? '导入中…' : '添加音乐目录'}
           </FileUpload.Trigger>
           <FileUpload.HiddenInput />
         </FileUpload>
@@ -254,7 +428,7 @@
             <div>
               <p class="m-0 text-[0.92rem] font-semibold">还没有音乐目录</p>
               <p class="md-muted mx-auto mt-1 max-w-[24rem] text-[0.78rem] leading-[1.6]">
-                点击上方「添加音乐目录」，选择包含 MP3、FLAC、OGG、Opus、WAV、M4A 的文件夹。曲库会读取音频标签与 ID3 SYLT 同步歌词。
+                点击上方「添加音乐目录」选择包含 MP3、FLAC、OGG、Opus、WAV、M4A 的文件夹，也可以直接把文件夹拖进此窗口。曲库会读取音频标签与 ID3 SYLT 同步歌词。
               </p>
             </div>
           </div>
@@ -263,7 +437,7 @@
 
       <footer class="md-border flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3">
         <p class="md-muted m-0 text-[0.72rem] leading-[1.5]">
-          {importing ? '正在读取目录，可继续操作。' : '移除目录不会删除或移动磁盘文件。'}
+          {importing ? '正在读取目录，可继续操作。' : '拖入文件夹即可添加；移除目录不会删除或移动磁盘文件。'}
         </p>
         <Dialog.Close
           class="md-ghost inline-flex shrink-0 items-center justify-center rounded-lg border px-2.5 py-1 text-[0.74rem] font-medium transition-colors"
@@ -303,6 +477,22 @@
   :global(.md-tile) {
     background: light-dark(var(--color-surface-200), var(--color-surface-700));
     color: light-dark(var(--color-primary-700), var(--color-primary-300));
+  }
+
+  :global(.md-drop) {
+    border: 2px dashed var(--color-primary-500);
+    border-radius: 1rem;
+    background: color-mix(in srgb, var(--color-primary-500) 14%, transparent);
+    color: light-dark(var(--color-primary-800), var(--color-primary-100));
+  }
+
+  :global(.md-spinner) {
+    width: 1.25rem;
+    height: 1.25rem;
+    border-radius: 9999px;
+    border: 2px solid color-mix(in srgb, var(--color-primary-500) 28%, transparent);
+    border-top-color: var(--color-primary-500);
+    animation: md-spin 700ms linear infinite;
   }
 
   :global(.md-muted) {
@@ -406,6 +596,12 @@
     }
   }
 
+  @keyframes md-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     :global(.md-overlay[data-state='open']),
     :global(.md-panel[data-state='open']) {
@@ -414,6 +610,10 @@
 
     :global(.md-progress) {
       transition: none;
+    }
+
+    :global(.md-spinner) {
+      animation: none;
     }
   }
 </style>
