@@ -15,7 +15,7 @@ export default defineConfig({
       fileName: () => 'host.mjs',
     },
     rolldownOptions: {
-      external: ['better-sqlite3'],
+      external: ['node:sqlite'],
       output: {
         entryFileNames: 'host.mjs',
       },

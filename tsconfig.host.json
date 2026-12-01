@@ -10,5 +10,10 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["host", "src/shared/library-protocol.ts", "vite.host.config.ts"]
+  "include": [
+    "host",
+    "src/shared/library-protocol.ts",
+    "src/shared/shortcut-signal.ts",
+    "vite.host.config.ts"
+  ]
 }

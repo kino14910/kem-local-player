@@ -40,6 +40,20 @@
 				"default": false,
 				"title": "导入后自动播放",
 				"description": "导入音乐目录后是否自动开始播放"
+			},
+			"local-player.shortcutSignal": {
+				"type": "string",
+				"default": "",
+				"clientControlled": true,
+				"title": "播放快捷键指令",
+				"description": "由上一首/下一首快捷键写入的内部同步值，请勿手动修改"
+			},
+			"local-player.librarySync": {
+				"type": "string",
+				"default": "",
+				"clientControlled": true,
+				"title": "曲库同步指令",
+				"description": "客户端删除本地文件后写入的内部同步值，请勿手动修改"
 			}
 		}
 	},
@@ -53,13 +67,14 @@
 		"test": "pnpm run build && node --conditions=browser --test tests/*.test.mjs"
 	},
 	"devDependencies": {
+		"@kem/client-api": "file:vendor/kem-client-api-1.1.0.tgz",
+		"@kem/plugin-api": "workspace:*",
 		"@deepseek-ai/cordis": "4.1.0",
 		"@humanspeak/svelte-headless-table": "^7.1.0",
 		"@skeletonlabs/skeleton": "^5.0.6",
 		"@skeletonlabs/skeleton-svelte": "^5.0.6",
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
 		"@tailwindcss/vite": "^4.3.5",
-		"@types/better-sqlite3": "^9.6.0",
 		"@types/node": "^26.6.11",
 		"bits-ui": "^2.22.0",
 		"music-metadata": "^13.0.1",
@@ -68,8 +83,5 @@
 		"tailwindcss": "^4.3.5",
 		"typescript": "^6.0.3",
 		"vite": "^8.3.8"
-	},
-	"dependencies": {
-		"better-sqlite3": "^13.2.0"
 	}
 }

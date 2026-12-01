@@ -29,3 +29,6 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 # Playwright
 test-results
+
+# Versioned, type-only SDK releases used by standalone checkouts
+!vendor/kem-*-api-*.tgz
