@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
-const playlistUrl = new URL('../src/PlaylistView.svelte', import.meta.url);
+const libraryUrl = new URL('../src/LibraryView.svelte', import.meta.url);
 const playerUrl = new URL('../src/PlayerMain.svelte', import.meta.url);
 
 test('the row context menu targets the clicked row and confirms deletion', async () => {
-  const source = await readFile(playlistUrl, 'utf8');
+  const source = await readFile(libraryUrl, 'utf8');
 
   assert.match(source, /import\s*\{[^}]*AlertDialog[^}]*ContextMenu[^}]*\}\s*from\s*'bits-ui'/);
   for (const label of ['添加到播放队列', '打开文件夹', '从本地磁盘中删除']) {
@@ -31,15 +31,32 @@ test('the row context menu targets the clicked row and confirms deletion', async
 });
 
 test('multi-select mode owns the right button and shows no context menu', async () => {
-  const source = await readFile(playlistUrl, 'utf8');
+  const source = await readFile(libraryUrl, 'utf8');
 
   assert.match(source, /<ContextMenu\.Trigger disabled=\{selectionMode\}>/);
   assert.match(source, /if \(!targets\.ids\.length\) \{[^}]*event\.preventDefault\(\);/);
   assert.doesNotMatch(source, /ContextMenu\.GroupHeading class="menu-heading">\s*已选/);
 });
 
+test('multi-select drives hidden columns through the shared helper', async () => {
+  const source = await readFile(libraryUrl, 'utf8');
+
+  assert.match(source, /selectionHiddenColumns/);
+  assert.match(source, /if \(enabled\) indexVisibleBeforeSelection = !hidden\.includes\('index'\)/);
+  assert.match(source, /hiddenColumnIds\.current = next/);
+});
+
+test('the header toggle is a bits-ui Toggle bound to selection mode', async () => {
+  const source = await readFile(playerUrl, 'utf8');
+
+  assert.match(source, /import \{ Toggle \} from 'bits-ui'/);
+  assert.match(source, /<Toggle\.Root/);
+  assert.match(source, /bind:pressed=\{selectionMode\}/);
+  assert.doesNotMatch(source, /setSelectionMode/);
+});
+
 test('shift selection uses the visible row order and the existing checkbox mode', async () => {
-  const source = await readFile(playlistUrl, 'utf8');
+  const source = await readFile(libraryUrl, 'utf8');
 
   assert.match(source, /rangeIds\(rowOrderIds\(\), selectionAnchorId, targetId\)/);
   assert.match(source, /onpointerdown=\{handleCheckboxPointerDown\}/);
@@ -64,4 +81,7 @@ test('PlayerMain wires queue insertion, folder reveal, deletion and host sync', 
   assert.match(source, /onAddToQueue=\{addToQueue\}/);
   assert.match(source, /onOpenFolder=\{openFolder\}/);
   assert.match(source, /onDeleteTracks=\{deleteTracks\}/);
+  assert.match(source, /onPlay=\{\(index\) => void service\.playLibraryFrom\(index\)\}/);
+  assert.match(source, /service\.playAlbum\(indices, index\)/);
+  assert.match(source, /current=\{libraryCurrent\}/);
 });

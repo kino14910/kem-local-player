@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { AlertDialog, Checkbox, ContextMenu, Toggle } from 'bits-ui';
+  import { AlertDialog, Checkbox, ContextMenu } from 'bits-ui';
   import { createTable } from '@humanspeak/svelte-headless-table';
   import {
     addColumnOrder,
@@ -21,6 +21,7 @@
     fitColumnWidth,
     formatDuration,
     moveColumnId,
+    selectionHiddenColumns,
     type PlaylistColumnId,
   } from './playlist-table.ts';
   import {
@@ -32,13 +33,15 @@
   import { hasSearchQuery, searchTracks } from './search-tracks.ts';
 
   interface Props {
-    /** The full playlist, in playback order. */
+    /** The full local library, in library order. */
     tracks: Track[];
-    /** Index of the playing track inside `tracks`. */
+    /** Index of the playing library track, or -1 when the queue holds none. */
     current: number;
     playing: boolean;
     /** Reserved search interface: filters the table without touching the playlist. */
     searchQuery?: string;
+    /** Multi-select mode, owned by the header and shared with the table. */
+    selectionMode?: boolean;
     /** False when the host exposes no file bridge; file actions stay disabled. */
     canManageFiles?: boolean;
     /** Receives the index of the track inside `tracks`, not the filtered row. */
@@ -58,6 +61,7 @@
     current,
     playing,
     searchQuery = '',
+    selectionMode = $bindable(false),
     canManageFiles = false,
     onPlay,
     onSelectionChange,
@@ -73,7 +77,6 @@
   const compactQuery = typeof window === 'undefined' ? null : window.matchMedia(COMPACT_QUERY);
 
   let scrollEl = $state<HTMLElement | null>(null);
-  let selectionMode = $state(false);
   let selectionAnchorId = $state<string | null>(null);
   let menuColumnId = $state<PlaylistColumnId | null>(null);
   let dragColumnId = $state<string | null>(null);
@@ -182,7 +185,6 @@
     measureHeaderAction,
   } = pluginStates.virtualScroll;
 
-  let selectedCount = $derived(Object.keys(selection.selectedDataIds.current).length);
   let visibleColumnCount = $derived(Math.max(1, viewModel.current.visibleColumns.length));
   let tableWidth = $derived.by(() => {
     let total = 0;
@@ -223,20 +225,28 @@
     onPlay(index);
   }
 
-  function setSelectionMode(enabled: boolean) {
-    if (enabled === selectionMode) return;
-    selectionMode = enabled;
-    const hidden = hiddenColumnIds.current;
-    hiddenColumnIds.current = enabled
-      ? hidden.filter((id) => id !== SELECT_COLUMN)
-      : [...hidden, SELECT_COLUMN];
-    if (!enabled) {
-      selection.selectedDataIds.clear();
-      selectionAnchorId = null;
-      contextTargets = [];
-    }
-    requestAnimationFrame(() => rebalanceTableWidth({ shrink: true }));
-  }
+  let indexVisibleBeforeSelection = false;
+  let wasSelectionMode = false;
+
+  $effect(() => {
+    const enabled = selectionMode;
+    if (enabled === wasSelectionMode) return;
+    wasSelectionMode = enabled;
+    untrack(() => {
+      const hidden = hiddenColumnIds.current as PlaylistColumnId[];
+      if (enabled) indexVisibleBeforeSelection = !hidden.includes('index');
+      const next = selectionHiddenColumns(hidden, enabled, indexVisibleBeforeSelection);
+      if (next.length !== hidden.length || next.some((id, i) => id !== hidden[i])) {
+        hiddenColumnIds.current = next;
+        requestAnimationFrame(() => rebalanceTableWidth({ shrink: true }));
+      }
+      if (!enabled) {
+        selection.selectedDataIds.clear();
+        selectionAnchorId = null;
+        contextTargets = [];
+      }
+    });
+  });
 
   /** Rows in the order the table currently displays them (sorted, filtered). */
   function rowOrderIds(): string[] {
@@ -515,37 +525,10 @@
   }
 </script>
 
-<div class="playlist-view flex min-h-0 flex-1 flex-col gap-2" data-testid="playlist-view">
-  <div class="playlist-toolbar">
-    {#if hasSearchQuery(searchQuery)}
-      <span class="playlist-summary" aria-live="polite">
-        匹配 {visibleTracks.length} / {tracks.length} 首
-      </span>
-    {/if}
-    <div class="toolbar-actions">
-      {#if selectionMode}
-        <span class="selection-summary" aria-live="polite">已选 {selectedCount} 首</span>
-      {/if}
-      <Toggle.Root
-        class="select-toggle"
-        pressed={selectionMode}
-        onPressedChange={setSelectionMode}
-        aria-label="多选模式"
-        title="多选模式"
-      >
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
-          <path
-            d="M19,3H5A2,2 0 0,0 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5A2,2 0 0,0 19,3M19,19H5V5H19V19M17.99,9L16.58,7.58L10.5,13.67L7.42,10.59L6,12L10.5,16.5L17.99,9Z"
-          />
-        </svg>
-        <span>多选</span>
-      </Toggle.Root>
-    </div>
-  </div>
-
+<div class="library-view flex min-h-0 flex-1 flex-col gap-2" data-testid="library-view">
   {#if actionNotice}
     <p
-      class="action-notice"
+      class="action-notice notice-tone"
       data-tone={actionNotice.tone}
       data-testid="playlist-action-notice"
       role="status"
@@ -576,14 +559,20 @@
                 <tr {...headerRow.current.attrs}>
                   {#each headerRow.cells as cell (cell.id)}
                     {@const columnId = cell.id as PlaylistColumnId}
-                    {@const sortOrder = cell.current.props.sort.order}
+                    {@const sortState = cell.current.props.sort}
+                    {@const sortOrder = sortState.order}
+                    {@const sortable = columnId !== SELECT_COLUMN && !sortState.disabled}
                     <th
                       {...cell.current.attrs}
                       use:cell.current.props.resize
                       class={[
                         'playlist-th',
                         `col-${columnId}`,
-                        { 'drop-target': dropColumnId === cell.id, sorted: !!sortOrder },
+                        {
+                          'drop-target': dropColumnId === cell.id,
+                          sorted: !!sortOrder,
+                          sortable,
+                        },
                       ]}
                       aria-sort={sortOrder === 'asc'
                         ? 'ascending'
@@ -598,6 +587,11 @@
                       ondragleave={() => (dropColumnId === cell.id ? (dropColumnId = null) : null)}
                       ondrop={(event) => dropColumn(event, cell.id)}
                       ondragend={endColumnDrag}
+                      onclick={(event) => {
+                        if (!sortable) return;
+                        if ((event.target as HTMLElement).closest('.col-resize')) return;
+                        sortState.toggle(event);
+                      }}
                     >
                       {#if columnId === SELECT_COLUMN}
                         <Checkbox.Root
@@ -622,22 +616,18 @@
                               aria-hidden="true"
                             >
                               {#if indeterminate}
-                                <span class="check-dash"></span>
+                                <Icon name="check_indeterminate_small" />
                               {:else if checked}
-                                <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
-                                  <path d="M9,16.17L4.83,12l-1.42,1.41L9,19L21,7l-1.41,-1.41z" />
-                                </svg>
+                                <Icon name="check" />
                               {/if}
                             </span>
                           {/snippet}
                         </Checkbox.Root>
                       {:else}
-                        {@const sortState = cell.current.props.sort}
                         <button
                           type="button"
                           class="th-sort"
                           disabled={sortState.disabled}
-                          onclick={(event) => sortState.toggle(event)}
                           title={`按${COLUMN_META[columnId]?.label ?? cell.id}排序`}
                           data-testid={`sort-${columnId}`}
                         >
@@ -681,9 +671,7 @@
                 {#snippet children({ checked })}
                   <span class="menu-check" data-state={checked ? 'checked' : 'unchecked'}>
                     {#if checked}
-                      <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
-                        <path d="M9,16.17L4.83,12l-1.42,1.41L9,19L21,7l-1.41,-1.41z" />
-                      </svg>
+                      <Icon name="check" />
                     {/if}
                   </span>
                   <span>{COLUMN_META[id].label}</span>
@@ -763,14 +751,7 @@
                               aria-hidden="true"
                             >
                               {#if checked}
-                                <svg
-                                  viewBox="0 0 24 24"
-                                  width="12"
-                                  height="12"
-                                  fill="currentColor"
-                                >
-                                  <path d="M9,16.17L4.83,12l-1.42,1.41L9,19L21,7l-1.41,-1.41z" />
-                                </svg>
+                                <Icon name="check" />
                               {/if}
                             </span>
                           {/snippet}
@@ -792,7 +773,7 @@
                           />
                         {:else}
                           <span
-                            class="cover inline-grid size-9 place-items-center rounded-lg text-white/92 shadow-[inset_0_1px_rgb(255_255_255/0.18)]"
+                            class="cover cover-tone inline-grid size-9 place-items-center rounded-lg text-white/92 shadow-[inset_0_1px_rgb(255_255_255/0.18)]"
                             data-tone={(rowIndex ?? 0) % 3}
                             aria-hidden="true"
                           >
@@ -916,88 +897,6 @@
 </AlertDialog.Root>
 
 <style>
-  .playlist-toolbar {
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    min-height: 1.9rem;
-  }
-
-  .playlist-summary,
-  .selection-summary {
-    color: var(--muted);
-    font-size: 0.73rem;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .toolbar-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    margin-left: auto;
-  }
-
-  .action-notice {
-    margin: 0;
-    padding: 0.45rem 0.7rem;
-    border: 1px solid light-dark(var(--color-surface-200), var(--color-surface-700));
-    border-radius: 0.6rem;
-    font-size: 0.74rem;
-    line-height: 1.5;
-  }
-
-  .action-notice[data-tone='success'] {
-    border-color: color-mix(in srgb, var(--color-primary-500) 38%, transparent);
-    background: color-mix(in srgb, var(--color-primary-500) 10%, transparent);
-    color: light-dark(var(--color-primary-700), var(--color-primary-300));
-  }
-
-  .action-notice[data-tone='info'] {
-    background: light-dark(var(--color-surface-100), var(--color-surface-800));
-    color: var(--muted);
-  }
-
-  .action-notice[data-tone='error'] {
-    border-color: color-mix(in srgb, var(--color-error-500) 42%, transparent);
-    background: color-mix(in srgb, var(--color-error-500) 10%, transparent);
-    color: light-dark(var(--color-error-700), var(--color-error-300));
-  }
-
-  /* Classes handed to Bits UI components live outside this component's scope. */
-  .playlist-toolbar :global(.select-toggle) {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    min-height: 1.9rem;
-    padding: 0 0.7rem;
-    border: 1px solid light-dark(var(--color-surface-200), var(--color-surface-700));
-    border-radius: 9999px;
-    background: transparent;
-    color: var(--muted);
-    font-size: 0.74rem;
-    font-weight: 650;
-    white-space: nowrap;
-    cursor: pointer;
-    transition:
-      color 150ms ease,
-      border-color 150ms ease,
-      background-color 150ms ease;
-  }
-
-  .playlist-toolbar :global(.select-toggle:hover) {
-    color: light-dark(var(--color-surface-950), var(--color-surface-50));
-    border-color: color-mix(in srgb, var(--color-primary-500) 40%, transparent);
-  }
-
-  .playlist-toolbar :global(.select-toggle[data-state='on']) {
-    border-color: color-mix(in srgb, var(--color-primary-500) 58%, transparent);
-    background: color-mix(in srgb, var(--color-primary-500) 14%, transparent);
-    color: light-dark(var(--color-primary-600), var(--color-primary-400));
-  }
-
-  .playlist-toolbar :global(.select-toggle:focus-visible),
   .playlist-table :global(.row-check:focus-visible) {
     outline: 2px solid var(--color-primary-500);
     outline-offset: 2px;
@@ -1037,6 +936,10 @@
     box-shadow: inset 2px 0 0 var(--color-primary-500);
   }
 
+  .playlist-th.sortable {
+    cursor: pointer;
+  }
+
   .th-sort {
     display: inline-flex;
     align-items: center;
@@ -1055,7 +958,7 @@
     cursor: default;
   }
 
-  .th-sort:not(:disabled):hover .th-label {
+  .playlist-th.sortable:hover .th-label {
     color: light-dark(var(--color-surface-900), var(--color-surface-100));
   }
 
@@ -1083,7 +986,8 @@
     white-space: nowrap;
   }
 
-  .playlist-table .col-select {
+  .playlist-table .col-select,
+  .playlist-table .col-index {
     padding: 0;
   }
 
@@ -1127,18 +1031,6 @@
     color: var(--muted);
     font-size: 0.74rem;
     font-variant-numeric: tabular-nums;
-  }
-
-  .cover[data-tone='0'] {
-    background-image: linear-gradient(135deg, var(--color-primary-400), var(--color-primary-700));
-  }
-
-  .cover[data-tone='1'] {
-    background-image: linear-gradient(135deg, var(--color-secondary-400), var(--color-secondary-700));
-  }
-
-  .cover[data-tone='2'] {
-    background-image: linear-gradient(135deg, var(--color-tertiary-400), var(--color-tertiary-700));
   }
 
   .data-row {
@@ -1204,13 +1096,6 @@
   .check-box[data-state='indeterminate'] {
     border-color: var(--color-primary-500);
     background: var(--color-primary-500);
-  }
-
-  .check-dash {
-    width: 0.55rem;
-    height: 2px;
-    border-radius: 9999px;
-    background: currentColor;
   }
 
   .col-resize {
@@ -1399,7 +1284,6 @@
 
   @media (prefers-reduced-motion: reduce) {
     .data-row,
-    .select-toggle,
     .check-box,
     .col-resize::after {
       transition: none;

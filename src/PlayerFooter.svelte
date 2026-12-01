@@ -2,7 +2,9 @@
   import { getPlayerScope } from './player-store.ts';
   import { readAutoPlayOnImport, readFadeEnabled } from './sdk/settings.ts';
   import type { ClientSnapshot as RuntimeSnapshot } from '@kem/client-api';
+  import { formatClock } from './format-time.ts';
   import Icon from './Icon.svelte';
+  import PlaylistPopover from './PlaylistPopover.svelte';
   import type { FooterAction } from '@kem/plugin-api';
 
   let { snapshot }: { snapshot: RuntimeSnapshot | null } = $props();
@@ -17,17 +19,11 @@
 
   $effect(syncHostBoot);
 
-  let track = $derived($player.tracks[$player.current]);
+  let track = $derived($player.queue[$player.current]?.track);
   let duration = $derived($player.duration || track?.duration);
   let progress = $derived(
     duration > 0 ? Math.min(100, ($player.position / duration) * 100) : 0,
   );
-
-  function clock(seconds: number) {
-    if (!Number.isFinite(seconds)) return '0:00';
-    const value = Math.max(0, Math.floor(seconds));
-    return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
-  }
 
   function toggleMute() {
     service.setMuted(!$player.muted);
@@ -46,7 +42,7 @@
 
 <div class="footer">
   <div class="progress-row">
-    <span class="clock">{clock($player.position)}</span>
+    <span class="clock">{formatClock($player.position)}</span>
     <input
       class="slider"
       type="range"
@@ -59,12 +55,12 @@
       disabled={!track || !duration}
       oninput={(event) => service.seek(Number(event.currentTarget.value))}
     />
-    <span class="clock right">{clock(duration)}</span>
+    <span class="clock right">{formatClock(duration)}</span>
   </div>
 
   <div class="bar">
     <div class="track-info">
-      <span class="cover" data-tone={$player.current >= 0 ? $player.current % 3 : 0}>
+      <span class="cover cover-tone" data-tone={$player.current >= 0 ? $player.current % 3 : 0}>
         {#if track?.cover}
           <img class="cover-image" src={track.cover} alt="{track.title} 专辑封面" decoding="async" />
         {:else}
@@ -115,6 +111,7 @@
     </div>
 
     <div class="extras">
+      <PlaylistPopover />
       {#each extraActions as action (action.id)}
         {@const ActionIcon = action.icon}
         <button
@@ -221,26 +218,6 @@
     height: 100%;
     border-radius: inherit;
     object-fit: cover;
-  }
-
-  .cover[data-tone='0'] {
-    background-image: linear-gradient(135deg, var(--color-primary-400), var(--color-primary-700));
-  }
-
-  .cover[data-tone='1'] {
-    background-image: linear-gradient(
-      135deg,
-      var(--color-secondary-400),
-      var(--color-secondary-700)
-    );
-  }
-
-  .cover[data-tone='2'] {
-    background-image: linear-gradient(
-      135deg,
-      var(--color-tertiary-400),
-      var(--color-tertiary-700)
-    );
   }
 
   .meta {

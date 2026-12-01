@@ -3,6 +3,7 @@
   import type { Album } from './albums.ts';
   import { groupAlbums } from './albums.ts';
   import type { Track } from './player-store.ts';
+  import { formatDuration } from './format-time.ts';
   import Icon from './Icon.svelte';
   import PlayingIndicator from './PlayingIndicator.svelte';
 
@@ -16,24 +17,13 @@
     tracks: Track[];
     current: number;
     playing: boolean;
-    onSelect: (index: number) => void;
+    onSelect: (input: { indices: number[]; index: number }) => void;
     onPlayAlbum: (indices: number[]) => void;
   } = $props();
 
   let albums = $derived(groupAlbums(tracks));
   let selectedId = $state<string | null>(null);
   let selected = $derived(albums.find((album) => album.id === selectedId) ?? albums[0]);
-
-  function formatDuration(seconds: number) {
-    if (!Number.isFinite(seconds) || seconds <= 0) return '--:--';
-    const total = Math.round(seconds);
-    const hours = Math.floor(total / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const secondsPart = String(total % 60).padStart(2, '0');
-    return hours > 0
-      ? `${hours}:${String(minutes).padStart(2, '0')}:${secondsPart}`
-      : `${minutes}:${secondsPart}`;
-  }
 
   function isCurrent(album: Album) {
     return album.tracks.some(({ index }) => index === current);
@@ -74,7 +64,7 @@
                   onclick={() => (selectedId = album.id)}
                 ></button>
                 <div class="album-cover-wrap">
-                  <span class="album-cover" data-tone={index % 3}>
+                  <span class="album-cover cover-tone" data-tone={index % 3}>
                     {#if album.cover}
                       <img src={album.cover} alt="" loading="lazy" decoding="async" />
                     {:else}
@@ -119,7 +109,7 @@
     {#if selected}
       {@const active = isCurrent(selected)}
       <header class="album-detail-header">
-        <span class="album-cover detail-cover" data-tone="0" aria-hidden="true">
+        <span class="album-cover detail-cover cover-tone" data-tone="0" aria-hidden="true">
           {#if selected.cover}
             <img src={selected.cover} alt="" decoding="async" />
           {:else}
@@ -154,7 +144,11 @@
                   type="button"
                   class={['album-track', { current: currentTrack }]}
                   aria-current={currentTrack ? 'true' : undefined}
-                  onclick={() => onSelect(index)}
+                  onclick={() =>
+                    onSelect({
+                      indices: selected.tracks.map(({ index: trackIndex }) => trackIndex),
+                      index,
+                    })}
                 >
                   <span class="track-number" aria-hidden="true">
                     {#if currentTrack}
@@ -328,18 +322,6 @@
     overflow: hidden;
     color: rgb(255 255 255 / 92%);
     box-shadow: inset 0 1px rgb(255 255 255 / 0.18);
-  }
-
-  .album-cover[data-tone='0'] {
-    background-image: linear-gradient(135deg, var(--color-primary-400), var(--color-primary-700));
-  }
-
-  .album-cover[data-tone='1'] {
-    background-image: linear-gradient(135deg, var(--color-secondary-400), var(--color-secondary-700));
-  }
-
-  .album-cover[data-tone='2'] {
-    background-image: linear-gradient(135deg, var(--color-tertiary-400), var(--color-tertiary-700));
   }
 
   .album-cover img {

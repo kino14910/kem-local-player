@@ -87,10 +87,20 @@ export function createPlayerApi(
     return run();
   };
 
-  /** Resolve a caller-supplied id against the queue without mutating anything. */
-  const assertTrack = (value: unknown): string => {
+  const assertLibraryTrack = (value: unknown): string => {
     const id = requireString(value, 'trackId');
     if (!service.getState().tracks.some((track) => track.id === id)) {
+      throw new PlayerApiError('NOT_FOUND', `Track "${id}" is not in the library.`, {
+        details: { trackId: id },
+      });
+    }
+    return id;
+  };
+
+  /** Resolve a caller-supplied id against the queue without mutating anything. */
+  const assertQueueTrack = (value: unknown): string => {
+    const id = requireString(value, 'trackId');
+    if (!service.getState().queue.some((entry) => entry.track.id === id)) {
       throw new PlayerApiError('NOT_FOUND', `Track "${id}" is not in the queue.`, {
         details: { trackId: id },
       });
@@ -140,7 +150,7 @@ export function createPlayerApi(
           await service.play();
           return;
         }
-        const trackId = assertTrack(input.trackId);
+        const trackId = assertQueueTrack(input.trackId);
         await service.play({ trackId });
       }),
 
@@ -228,12 +238,12 @@ export function createPlayerApi(
 
       play: (input) =>
         guard('queueWrite', async () => {
-          await service.queue.play({ trackId: assertTrack(input?.trackId) });
+          await service.queue.play({ trackId: assertQueueTrack(input?.trackId) });
         }),
 
       add: (input) =>
         guard('queueWrite', async () => {
-          const trackIds = requireTrackIds(input?.trackIds).map(assertTrack);
+          const trackIds = requireTrackIds(input?.trackIds).map(assertLibraryTrack);
           await service.queue.add({ trackIds, position: normalizePosition(input.position) });
         }),
 
@@ -245,7 +255,7 @@ export function createPlayerApi(
 
       move: (input) =>
         guard('queueWrite', async () => {
-          const trackId = assertTrack(input?.trackId);
+          const trackId = assertQueueTrack(input?.trackId);
           const toIndex = requireNonNegative(input?.toIndex, 'toIndex');
           await service.queue.move({ trackId, toIndex });
         }),

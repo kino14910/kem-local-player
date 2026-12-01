@@ -46,7 +46,12 @@
 </script>
 
 <div class="playlist-search flex min-w-0 items-center gap-2.5" role="search" data-testid="playlist-search">
-  <div class="search-field relative flex h-9 min-w-0 flex-1 items-center" class:is-disabled={disabled}>
+  <div
+    class={[
+      'search-field relative flex h-9 min-w-0 flex-1 items-center',
+      { 'is-disabled': disabled },
+    ]}
+  >
     <span class="pointer-events-none absolute left-2.5 flex items-center text-(--muted)" aria-hidden="true">
       <Icon name="search" size={16} />
     </span>

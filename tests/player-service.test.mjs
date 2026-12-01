@@ -171,7 +171,7 @@ test('Core owns one engine and exposes stable clocks, events and stop semantics'
   await service.dispose();
 });
 
-test('queue commands preserve the current track identity and revoke removed media', async () => {
+test('queue commands edit only the queue and keep the library intact', async () => {
   const revoked = [];
   const originalRevoke = URL.revokeObjectURL;
   URL.revokeObjectURL = (url) => revoked.push(url);
@@ -182,28 +182,33 @@ test('queue commands preserve the current track identity and revoke removed medi
     })(),
     createAudioEngine: () => fakeEngine(),
   });
+  const queueIds = () => service.getState().queue.map((entry) => entry.track.id);
+  const libraryIds = () => service.getState().tracks.map((item) => item.id);
   try {
     service.setFadeEnabled(false);
     hydrate(service, [track('a'), track('b')]);
 
     await service.queue.add({ trackIds: ['a'], position: { kind: 'next' } });
-    assert.deepEqual(service.getState().tracks.map((item) => item.id), ['a', 'a', 'b']);
+    assert.deepEqual(queueIds(), ['a', 'a', 'b']);
+    assert.deepEqual(libraryIds(), ['a', 'b']);
     assert.equal(service.getState().current, 0);
 
-    await service.queue.move({ trackId: 'a', toIndex: 2 });
-    assert.deepEqual(service.getState().tracks.map((item) => item.id), ['a', 'b', 'a']);
+    await service.queue.moveByIndex(0, 2);
+    assert.deepEqual(queueIds(), ['a', 'b', 'a']);
     assert.equal(service.getState().current, 2);
 
     await service.queue.remove({ trackIds: ['a'] });
-    assert.deepEqual(service.getState().tracks.map((item) => item.id), ['b']);
+    assert.deepEqual(queueIds(), ['b']);
+    assert.deepEqual(libraryIds(), ['a', 'b']);
     assert.equal(service.getState().current, 0);
     assert.equal(service.getState().status, 'stopped');
-    assert.deepEqual(revoked, ['blob:a']);
+    assert.deepEqual(revoked, [], 'queue edits never revoke library media');
 
     await service.queue.clear({ keepCurrent: true });
-    assert.deepEqual(service.getState().tracks.map((item) => item.id), ['b']);
+    assert.deepEqual(queueIds(), ['b']);
     await service.queue.clear();
-    assert.deepEqual(service.getState().tracks, []);
+    assert.deepEqual(queueIds(), []);
+    assert.deepEqual(libraryIds(), ['a', 'b']);
     assert.equal(service.getState().current, -1);
     assert.equal(service.getState().status, 'idle');
   } finally {
@@ -213,7 +218,7 @@ test('queue commands preserve the current track identity and revoke removed medi
   }
 });
 
-test('album playback preserves album order until ordinary playback is selected', async () => {
+test('album playback queued order drives next/previous until library playback replaces it', async () => {
   let audio;
   const instance = new PlayerService({
     createAudioEngine: () => {
@@ -221,10 +226,13 @@ test('album playback preserves album order until ordinary playback is selected',
       return audio;
     },
   });
+  const queueIds = () => instance.getState().queue.map((entry) => entry.track.id);
   hydrate(instance, [track('a'), track('b'), track('c'), track('d')]);
   try {
     await instance.playAlbum([2, 0]);
-    assert.equal(instance.getState().current, 2);
+    assert.equal(instance.getState().current, 0, 'current indexes the queue, not the library');
+    assert.equal(instance.getCurrentTrack()?.id, 'c');
+    assert.deepEqual(queueIds(), ['c', 'a']);
     assert.equal(audio.loads.at(-1).track.id, 'c');
 
     await instance.next();
@@ -236,9 +244,58 @@ test('album playback preserves album order until ordinary playback is selected',
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(audio.loads.at(-1).track.id, 'a');
 
-    await instance.playAt(1);
+    await instance.playLibraryFrom(1);
+    assert.deepEqual(queueIds(), ['a', 'b', 'c', 'd']);
+    assert.equal(instance.getState().current, 1);
     await instance.next();
     assert.equal(audio.loads.at(-1).track.id, 'c');
+  } finally {
+    await instance.dispose();
+  }
+});
+
+test('library and album playback replace the queue without duplicate entries', async () => {
+  let audio;
+  const instance = new PlayerService({
+    createAudioEngine: () => {
+      audio = fakeEngine();
+      return audio;
+    },
+  });
+  const queueIds = () => instance.getState().queue.map((entry) => entry.track.id);
+  hydrate(instance, [track('a'), track('b'), track('c')]);
+  try {
+    await instance.playLibraryFrom(1);
+    assert.deepEqual(queueIds(), ['a', 'b', 'c']);
+    assert.equal(instance.getState().current, 1);
+    assert.equal(audio.loads.at(-1).track.id, 'b');
+
+    await instance.playLibraryFrom(1);
+    assert.deepEqual(queueIds(), ['a', 'b', 'c'], 'repeated library play must not duplicate the queue');
+
+    await instance.playAlbum([2, 0, 1], 1);
+    assert.deepEqual(queueIds(), ['c', 'a', 'b']);
+    assert.equal(instance.getState().current, 1);
+    assert.equal(audio.loads.at(-1).track.id, 'a');
+
+    await instance.queue.playIndex(2);
+    assert.equal(instance.getState().current, 2);
+    assert.deepEqual(queueIds(), ['c', 'a', 'b']);
+    assert.equal(audio.loads.at(-1).track.id, 'b');
+
+    await instance.queue.removeAt(1);
+    assert.deepEqual(queueIds(), ['c', 'b']);
+    assert.equal(instance.getState().current, 1);
+    assert.equal(instance.getState().status, 'playing');
+
+    await instance.queue.moveByIndex(0, 1);
+    assert.deepEqual(queueIds(), ['b', 'c']);
+    assert.equal(instance.getState().current, 0);
+
+    await instance.queue.clear();
+    assert.deepEqual(queueIds(), []);
+    assert.equal(instance.getState().current, -1);
+    assert.deepEqual(instance.getState().tracks.map((item) => item.id), ['a', 'b', 'c']);
   } finally {
     await instance.dispose();
   }

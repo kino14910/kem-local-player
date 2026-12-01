@@ -108,16 +108,20 @@ test('queue mutations preserve the current track and bump the revision', async (
     listener: (event) => changes.push(event.type),
   });
 
+  const queueIds = () => service.getState().queue.map((entry) => entry.track.id);
+  const libraryIds = () => service.getState().tracks.map((track) => track.id);
   const before = (await api.queue.get()).revision;
   await api.queue.move({ trackId: 'a', toIndex: 2 });
-  assert.deepEqual(service.getState().tracks.map((track) => track.id), ['b', 'c', 'a']);
-  assert.equal(service.getState().tracks[service.getState().current].id, 'a');
+  assert.deepEqual(queueIds(), ['b', 'c', 'a']);
+  assert.equal(queueIds()[service.getState().current], 'a');
+  assert.deepEqual(libraryIds(), ['a', 'b', 'c'], 'queue moves must not reorder the library');
   assert.equal((await api.queue.get()).revision > before, true);
 
   await api.queue.add({ trackIds: ['a'], position: { kind: 'next' } });
-  const ids = service.getState().tracks.map((track) => track.id);
+  const ids = queueIds();
   assert.equal(ids[service.getState().current + 1], 'a');
   assert.equal(ids.length, 4);
+  assert.deepEqual(libraryIds(), ['a', 'b', 'c'], 'queue adds must not duplicate library entries');
 
   // Unknown ids reject and leave the queue and its revision untouched.
   const revision = service.getState().queueRevision;
@@ -125,20 +129,21 @@ test('queue mutations preserve the current track and bump the revision', async (
   await rejectsWith(api.queue.move({ trackId: 'missing', toIndex: 0 }), 'NOT_FOUND');
   await rejectsWith(api.queue.play({ trackId: 'missing' }), 'NOT_FOUND');
   assert.equal(service.getState().queueRevision, revision);
-  assert.equal(service.getState().tracks.length, 4);
+  assert.equal(queueIds().length, 4);
 
   // Removing an already absent entry is a no-op, not an error.
   await api.queue.remove({ trackIds: ['missing'] });
   assert.equal(service.getState().queueRevision, revision);
 
   await api.queue.clear({ keepCurrent: true });
-  assert.equal(service.getState().tracks.length, 1);
-  assert.equal(service.getState().tracks[0].id, 'a');
+  assert.deepEqual(queueIds(), ['a']);
+  assert.deepEqual(libraryIds(), ['a', 'b', 'c']);
   assert.equal(service.getState().status, 'paused');
 
   await api.queue.remove({ trackIds: ['a'] });
   assert.equal(service.getState().current, -1);
   assert.equal(service.getState().status, 'idle');
+  assert.deepEqual(libraryIds(), ['a', 'b', 'c']);
   assert.ok(changes.includes('queue.changed'));
   assert.ok(changes.includes('track.changed'));
 
@@ -561,9 +566,9 @@ test('queue edits preserve the selected occurrence and clearing preserves playba
   hydrate(service, [a, b]);
   const { api } = createPlayerApi(service);
   await api.queue.add({ trackIds: ['a'], position: { kind: 'next' } });
-  await service.playAt(1);
-  await api.queue.move({ trackId: 'a', toIndex: 2 });
-  assert.equal(service.getState().current, 0, 'the second occurrence stays selected when the first moves');
+  await service.playQueueAt(1);
+  await service.queue.moveByIndex(1, 2);
+  assert.equal(service.getState().current, 2, 'the selected duplicate keeps its identity when it moves');
   await api.seek({ seconds: 25 });
   await api.queue.clear({ keepCurrent: true });
   assert.equal((await api.getProgress()).position, 25);

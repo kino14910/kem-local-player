@@ -10,6 +10,7 @@ export type {
   MusicDirectory,
   MusicDirectoryStatus,
   PlayerState,
+  QueueEntry,
   Track,
 } from './core/player-service.ts';
 

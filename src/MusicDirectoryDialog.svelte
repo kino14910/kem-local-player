@@ -272,12 +272,12 @@
         >
           <div class="flex flex-col items-center gap-2">
             <span class="md-tile grid size-12 place-items-center rounded-full" aria-hidden="true">
-              <Icon name="folder" size={24} />
+              <Icon name="folder"/>
             </span>
             <p class="m-0 text-[0.95rem] font-semibold">
               {readingDrop ? '正在读取文件夹…' : '松开鼠标即可添加文件夹'}
             </p>
-            <p class="md-muted m-0 max-w-[22rem] text-[0.78rem] leading-[1.6]">
+            <p class="md-muted m-0 max-w-88 text-[0.78rem] leading-[1.6]">
               {readingDrop
                 ? '正在枚举目录中的文件，请稍候。'
                 : '支持一次拖入多个文件夹，普通文件会被忽略。'}
@@ -308,9 +308,10 @@
           allowDrop={false}
           acceptedFiles={[]}
           onFileAccept={acceptFolder}
+          class='min-w-0'
         >
           <FileUpload.Trigger
-            class="md-primary inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[0.78rem] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+            class="md-primary inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[0.78rem] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60"
             disabled={pending || readingDrop}
           >
             <Icon name="plus" size={16} />
@@ -318,7 +319,7 @@
           </FileUpload.Trigger>
           <FileUpload.HiddenInput />
         </FileUpload>
-        <span class="md-muted text-[0.76rem] tabular-nums">
+        <span class="md-muted shrink-0 text-[0.76rem] tabular-nums">
           {directories.length} 个目录 · {trackTotal} 首
         </span>
       </div>
@@ -326,7 +327,7 @@
       <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         {#if notice}
           <p
-            class="md-notice m-0 mb-3 rounded-lg border px-3 py-2 text-[0.78rem] leading-[1.5]"
+            class="md-notice notice-tone m-0 mb-3 rounded-lg px-3 py-2 text-[0.78rem] leading-normal"
             data-tone={notice.tone}
             role="status"
             aria-live="polite"
@@ -391,11 +392,11 @@
                           ></div>
                         </div>
                       {:else if directory.error}
-                        <p class="md-error m-0 mt-1 text-[0.72rem] leading-[1.5]">
+                        <p class="md-error m-0 mt-1 text-[0.72rem] leading-normal">
                           {directory.error}
                         </p>
                       {:else if directory.warningCount}
-                        <p class="md-muted m-0 mt-1 text-[0.72rem] leading-[1.5]">
+                        <p class="md-muted m-0 mt-1 text-[0.72rem] leading-normal">
                           {directory.warningCount} 个文件读取异常，已按文件名回退。
                         </p>
                       {/if}
@@ -436,7 +437,7 @@
       </div>
 
       <footer class="md-border flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3">
-        <p class="md-muted m-0 text-[0.72rem] leading-[1.5]">
+        <p class="md-muted m-0 text-[0.72rem] leading-normal">
           {importing ? '正在读取目录，可继续操作。' : '拖入文件夹即可添加；移除目录不会删除或移动磁盘文件。'}
         </p>
         <Dialog.Close
@@ -563,24 +564,6 @@
   :global(.md-icon-btn:focus-visible) {
     outline: 2px solid var(--color-primary-500);
     outline-offset: 2px;
-  }
-
-  :global(.md-notice[data-tone='success']) {
-    border-color: color-mix(in srgb, var(--color-primary-500) 38%, transparent);
-    background: color-mix(in srgb, var(--color-primary-500) 10%, transparent);
-    color: light-dark(var(--color-primary-700), var(--color-primary-300));
-  }
-
-  :global(.md-notice[data-tone='info']) {
-    border-color: light-dark(var(--color-surface-300), var(--color-surface-700));
-    background: light-dark(var(--color-surface-100), var(--color-surface-800));
-    color: var(--muted);
-  }
-
-  :global(.md-notice[data-tone='error']) {
-    border-color: color-mix(in srgb, var(--color-error-500) 42%, transparent);
-    background: color-mix(in srgb, var(--color-error-500) 10%, transparent);
-    color: light-dark(var(--color-error-700), var(--color-error-300));
   }
 
   @keyframes md-dialog-fade {

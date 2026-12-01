@@ -125,7 +125,7 @@ test('removing a track revokes new opens but never corrupts an open reader', asy
   const { audio } = await player.api.getTrackSources({ trackId: 'one' });
   const reader = await sources.api.open(audio);
 
-  await player.api.queue.remove({ trackIds: ['one'] });
+  await service.removeTracks(['one']);
   await assert.rejects(sources.api.open(audio), (error) => error.code === 'NOT_FOUND');
   assert.equal(decode(await reader.read(0, 5)), 'audio', 'an open reader owns its snapshot');
 

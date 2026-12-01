@@ -168,7 +168,7 @@ test('lookup validates the track id and reports missing tracks', async () => {
   await assert.rejects(lyrics.api.getForTrack({ trackId: '' }), (error) => error.code === 'INVALID_ARGUMENT');
   await assert.rejects(lyrics.api.getForTrack({ trackId: 'ghost' }), (error) => error.code === 'NOT_FOUND');
 
-  await player.api.queue.remove({ trackIds: ['one'] });
+  await service.removeTracks(['one']);
   await assert.rejects(lyrics.api.getForTrack({ trackId: 'one' }), (error) => error.code === 'NOT_FOUND');
 
   lyrics.dispose();

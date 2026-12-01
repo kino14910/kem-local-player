@@ -50,6 +50,15 @@ export interface TrackSidecar {
   name: string;
 }
 
+/**
+ * One play-queue slot. Queue entries have their own identity so the same
+ * library track can appear more than once without losing the selected slot.
+ */
+export interface QueueEntry {
+  id: string;
+  track: Track;
+}
+
 export type MusicDirectoryStatus = 'importing' | 'ready' | 'empty' | 'error';
 
 export interface MusicDirectoryProgress {
@@ -100,8 +109,12 @@ export interface DirectoryImportResult {
 }
 
 export interface PlayerState {
+  /** The local library, in library order. Queue edits never mutate this. */
   tracks: Track[];
+  /** The independent play queue, in playback order. */
+  queue: QueueEntry[];
   musicDirectories: MusicDirectory[];
+  /** Index into `queue`; -1 when nothing is selected. */
   current: number;
   playing: boolean;
   status: PlaybackState;
@@ -142,6 +155,7 @@ function defaultCreateId() {
 function initialState(): PlayerState {
   return {
     tracks: [],
+    queue: [],
     musicDirectories: [],
     current: -1,
     playing: false,
@@ -170,7 +184,7 @@ export class PlayerService {
   private lastEngineSnapshot: ReturnType<AudioEngine['getSnapshot']> | undefined;
   private hostBoot?: string;
   private playbackRevision = 0;
-  private playbackQueue: Track[] = [];
+  private queueEntrySequence = 0;
   private importRevision = 0;
   private readonly activeImports = new Set<Promise<DirectoryImportResult[]>>();
   private wantsPlayback = false;
@@ -196,10 +210,27 @@ export class PlayerService {
   }
 
   setState(next: PlayerState) {
-    this.playbackQueue = [];
+    // Host hydration supplies the library, not a play queue. Seed the queue
+    // from that library so `current` keeps its usual "first import" meaning.
+    // Callers that pass an explicit queue keep it verbatim.
+    const tracksChanged = next.tracks !== this.state.tracks;
+    const queueProvided = !!next.queue && next.queue !== this.state.queue;
+    const queue = queueProvided
+      ? next.queue!
+      : tracksChanged
+        ? this.createQueueEntries(next.tracks)
+        : this.state.queue;
+    const current =
+      queueProvided || !tracksChanged
+        ? next.current
+        : Math.min(Math.max(next.current, -1), queue.length - 1);
     this.state = {
       ...this.state,
       ...next,
+      queue,
+      current,
+      queueRevision:
+        tracksChanged && !queueProvided ? this.state.queueRevision + 1 : next.queueRevision,
       revision: this.state.revision + 1,
     };
     this.clockAnchor = this.now();
@@ -224,7 +255,7 @@ export class PlayerService {
   }
 
   getCurrentTrack(): PlayerTrack | null {
-    const track = this.state.tracks[this.state.current];
+    const track = this.state.queue[this.state.current]?.track;
     return track ? this.toPublicTrack(track) : null;
   }
 
@@ -237,7 +268,7 @@ export class PlayerService {
     const playing = this.state.status === 'playing';
     const rate = playing ? 1 : 0;
     const elapsed = playing ? Math.max(0, (now - this.clockAnchor) / 1000) : 0;
-    const track = this.state.tracks[this.state.current];
+    const track = this.state.queue[this.state.current]?.track;
     return {
       sessionId: this.sessionId,
       trackId: track?.id ?? null,
@@ -335,19 +366,24 @@ export class PlayerService {
   readonly queue = {
     get: async (input?: { offset?: number; limit?: number }): Promise<QueuePage> => {
       const offset = Math.max(0, Math.trunc(input?.offset ?? 0));
-      const limit = Math.max(0, Math.trunc(input?.limit ?? this.state.tracks.length));
+      const limit = Math.max(0, Math.trunc(input?.limit ?? this.state.queue.length));
       return {
         revision: this.state.queueRevision,
-        total: this.state.tracks.length,
-        items: this.state.tracks
+        total: this.state.queue.length,
+        items: this.state.queue
           .slice(offset, offset + limit)
-          .map((track) => this.toPublicTrack(track)),
+          .map((entry) => this.toPublicTrack(entry.track)),
       };
     },
 
     play: async (input: { trackId: string }): Promise<void> => {
-      const index = this.state.tracks.findIndex((track) => track.id === input.trackId);
-      if (index >= 0) await this.playAt(index);
+      const index = this.state.queue.findIndex((entry) => entry.track.id === input.trackId);
+      if (index >= 0) await this.playQueueAt(index);
+    },
+
+    /** Play one queue slot. Unlike `playAt`, this never replaces the queue. */
+    playIndex: async (index: number): Promise<void> => {
+      await this.playQueueAt(index);
     },
 
     add: async (input: {
@@ -360,65 +396,60 @@ export class PlayerService {
         .filter((track): track is Track => !!track);
       if (!additions.length) return;
 
-      const tracks = [...this.state.tracks];
       const position = input.position ?? { kind: 'end' };
-      let insertAt = tracks.length;
+      let insertAt = this.state.queue.length;
       if (position.kind === 'next') insertAt = this.state.current + 1;
       if (position.kind === 'index') {
-        insertAt = Math.max(0, Math.min(tracks.length, Math.trunc(position.index)));
+        insertAt = Math.max(0, Math.min(this.state.queue.length, Math.trunc(position.index)));
       }
-      const selected = tracks[this.state.current];
-      // Duplicate queue entries share media but have distinct object identity.
-      tracks.splice(insertAt, 0, ...additions.map((track) => ({ ...track })));
-      const current = selected ? tracks.indexOf(selected) : -1;
-      this.commit({ tracks, current });
-      this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
+      const selected = this.state.queue[this.state.current];
+      const nextQueue = [...this.state.queue];
+      nextQueue.splice(insertAt, 0, ...this.createQueueEntries(additions));
+      const current = selected ? nextQueue.indexOf(selected) : -1;
+      this.commitQueue(nextQueue, current);
     },
 
     remove: async (input: { trackIds: readonly string[] }): Promise<void> => {
       const removed = new Set(input.trackIds);
-      const removedTracks = this.state.tracks.filter((track) => removed.has(track.id));
-      if (!removedTracks.length) return;
-      this.commitTrackChange(
-        this.state.tracks.filter((track) => !removed.has(track.id)),
-        removedTracks,
-      );
+      const nextQueue = this.state.queue.filter((entry) => !removed.has(entry.track.id));
+      this.applyQueueRemoval(nextQueue);
+    },
+
+    /** Remove one queue slot, including a selected duplicate. */
+    removeAt: async (index: number): Promise<void> => {
+      if (!Number.isInteger(index) || index < 0 || index >= this.state.queue.length) return;
+      this.applyQueueRemoval(this.state.queue.filter((_, position) => position !== index));
     },
 
     move: async (input: { trackId: string; toIndex: number }): Promise<void> => {
-      const from = this.state.tracks.findIndex((track) => track.id === input.trackId);
-      if (from < 0) return;
-      const to = Math.max(0, Math.min(this.state.tracks.length - 1, Math.trunc(input.toIndex)));
-      if (from === to) return;
-      const tracks = [...this.state.tracks];
-      const [track] = tracks.splice(from, 1);
-      tracks.splice(to, 0, track);
-      const selected = this.state.tracks[this.state.current];
-      const current = selected ? tracks.indexOf(selected) : -1;
-      this.commit({ tracks, current });
-      this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
+      const from = this.state.queue.findIndex((entry) => entry.track.id === input.trackId);
+      if (from >= 0) this.moveQueueSlot(from, input.toIndex);
+    },
+
+    /** Reorder one queue slot without touching the library. */
+    moveByIndex: async (from: number, to: number): Promise<void> => {
+      if (!Number.isInteger(from)) return;
+      this.moveQueueSlot(from, to);
     },
 
     clear: async (input?: { keepCurrent?: boolean }): Promise<void> => {
-      const current = this.state.tracks[this.state.current];
+      const current = this.state.queue[this.state.current];
       if (input?.keepCurrent && current) {
-        this.commitTrackChange([current], this.state.tracks.filter((track) => track.id !== current.id));
+        this.commitQueue([current], 0);
         return;
-      } else {
-        this.clearMedia();
-        this.commit({
-          tracks: [],
-          current: -1,
-          playing: false,
-          status: 'idle',
-          position: 0,
-          duration: 0,
-          error: null,
-        });
-        this.emit({ type: 'track.changed', track: null, queueRevision: this.state.queueRevision });
-        this.emit({ type: 'state.changed', state: this.state.status });
       }
-      this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
+      this.playbackRevision += 1;
+      this.wantsPlayback = false;
+      this.stopMedia();
+      this.commitQueue([], -1, {
+        playing: false,
+        status: 'idle',
+        position: 0,
+        duration: 0,
+        error: null,
+      });
+      this.emit({ type: 'track.changed', track: null, queueRevision: this.state.queueRevision });
+      this.emit({ type: 'state.changed', state: 'idle' });
     },
   };
 
@@ -820,22 +851,42 @@ export class PlayerService {
     await this.playAt(index);
   }
 
+  /**
+   * Library playback: queue the whole library in its current order and start
+   * at `index`. Repeating the call replaces the queue instead of duplicating it.
+   */
+  async playLibraryFrom(index: number) {
+    const track = this.state.tracks[index];
+    if (!track) return;
+    if (!this.queueMatches(this.state.tracks)) {
+      this.commitQueue(this.createQueueEntries(this.state.tracks), index);
+    }
+    await this.playQueueAt(index);
+  }
+
+  /** Legacy entry point for library playback, kept for the public API. */
   async playAt(index: number) {
-    this.playbackQueue = [];
+    await this.playLibraryFrom(index);
+  }
+
+  /** Album playback: queue the album in library order and start at `startAt`. */
+  async playAlbum(indices: readonly number[], startAt = 0) {
+    const queueTracks = [...new Set(indices)]
+      .map((index) => this.state.tracks[index])
+      .filter((track): track is Track => !!track);
+    if (!queueTracks.length) return;
+    const start = Math.max(0, Math.min(Math.trunc(startAt), queueTracks.length - 1));
+    this.commitQueue(this.createQueueEntries(queueTracks), start);
+    await this.playQueueAt(start);
+  }
+
+  async playQueueAt(index: number) {
+    if (!Number.isInteger(index) || index < 0 || index >= this.state.queue.length) return;
     await this.playTrack(index);
   }
 
-  async playAlbum(indices: readonly number[]) {
-    const queue = [...new Set(indices)]
-      .map((index) => this.state.tracks[index])
-      .filter((track): track is Track => !!track);
-    if (!queue.length) return;
-    this.playbackQueue = queue;
-    await this.playTrack(this.state.tracks.indexOf(queue[0]));
-  }
-
   private async playTrack(index: number) {
-    const track = this.state.tracks[index];
+    const track = this.state.queue[index]?.track;
     if (!track) return;
     const revision = ++this.playbackRevision;
     this.wantsPlayback = true;
@@ -871,14 +922,14 @@ export class PlayerService {
       await this.queue.play({ trackId: input.trackId });
       return;
     }
-    if (this.state.current < 0) {
-      if (this.state.tracks.length) await this.playAt(0);
+    if (this.state.current < 0 || !this.state.queue.length) {
+      if (this.state.tracks.length) await this.playLibraryFrom(0);
       return;
     }
     const engine = this.ensureEngine();
     this.applyVolume();
-    if (engine.getSnapshot().trackId !== this.state.tracks[this.state.current]?.id) {
-      await this.playAt(this.state.current);
+    if (engine.getSnapshot().trackId !== this.state.queue[this.state.current]?.track.id) {
+      await this.playQueueAt(this.state.current);
       return;
     }
     const revision = ++this.playbackRevision;
@@ -924,36 +975,15 @@ export class PlayerService {
   }
 
   async next() {
-    if (!this.state.tracks.length) return;
-    const current = this.state.tracks[this.state.current];
-    const queuePosition = current ? this.playbackQueue.indexOf(current) : -1;
-    if (queuePosition >= 0) {
-      const next = this.playbackQueue[(queuePosition + 1) % this.playbackQueue.length];
-      const index = this.state.tracks.indexOf(next);
-      if (index >= 0) {
-        await this.playTrack(index);
-        return;
-      }
-    }
-    this.playbackQueue = [];
-    await this.playTrack((this.state.current + 1) % this.state.tracks.length);
+    if (!this.state.queue.length) return;
+    const from = this.state.current < 0 ? -1 : this.state.current;
+    await this.playQueueAt((from + 1) % this.state.queue.length);
   }
 
   async previous() {
-    if (!this.state.tracks.length) return;
-    const current = this.state.tracks[this.state.current];
-    const queuePosition = current ? this.playbackQueue.indexOf(current) : -1;
-    if (queuePosition >= 0) {
-      const previous =
-        this.playbackQueue[(queuePosition - 1 + this.playbackQueue.length) % this.playbackQueue.length];
-      const index = this.state.tracks.indexOf(previous);
-      if (index >= 0) {
-        await this.playTrack(index);
-        return;
-      }
-    }
-    this.playbackQueue = [];
-    await this.playTrack((this.state.current - 1 + this.state.tracks.length) % this.state.tracks.length);
+    if (!this.state.queue.length) return;
+    const from = this.state.current < 0 ? 0 : this.state.current;
+    await this.playQueueAt((from - 1 + this.state.queue.length) % this.state.queue.length);
   }
 
   async seek(seconds: number): Promise<PlaybackProgress> {
@@ -963,7 +993,7 @@ export class PlayerService {
     const engine = this.engine;
     if (!engine) return this.getProgress();
     const snapshot = engine.getSnapshot();
-    const duration = this.state.tracks[this.state.current]?.duration || snapshot.duration || 0;
+    const duration = this.state.queue[this.state.current]?.track.duration || snapshot.duration || 0;
     const position = Math.max(0, Math.min(seconds, duration));
     const seeking = engine.seek(position);
     this.commit({ position });
@@ -1088,7 +1118,7 @@ export class PlayerService {
 
   private handleEngineSnapshot(engine: AudioEngine, snapshot: ReturnType<AudioEngine['getSnapshot']>) {
     if (engine !== this.engine || this.resetting) return;
-    const currentId = this.state.tracks[this.state.current]?.id;
+    const currentId = this.state.queue[this.state.current]?.track.id;
     if (snapshot.trackId !== currentId || (!snapshot.trackId && this.wantsPlayback)) return;
 
     const previous = this.state;
@@ -1138,7 +1168,7 @@ export class PlayerService {
     if (statusChanged) this.emit({ type: 'state.changed', state: status });
     if (snapshot.phase === 'ended') {
       this.wantsPlayback = false;
-      const track = previous.tracks[previous.current];
+      const track = previous.queue[previous.current]?.track;
       if (track) this.emit({ type: 'ended', track: this.toPublicTrack(track) });
       void this.next();
     }
@@ -1147,7 +1177,6 @@ export class PlayerService {
   private clearMedia() {
     this.playbackRevision += 1;
     this.wantsPlayback = false;
-    this.playbackQueue = [];
     this.stopMedia();
     this.revokeTracks(this.state.tracks);
   }
@@ -1167,47 +1196,116 @@ export class PlayerService {
     this.state = {
       ...this.state,
       ...patch,
-      queueRevision: patch.tracks ? this.state.queueRevision + 1 : this.state.queueRevision,
+      queueRevision:
+        patch.queue || patch.tracks ? this.state.queueRevision + 1 : this.state.queueRevision,
       revision: this.state.revision + 1,
     };
     this.notifyState();
   }
 
+  private createQueueEntries(tracks: readonly Track[]): QueueEntry[] {
+    return tracks.map((track) => ({ id: `queue-${++this.queueEntrySequence}`, track }));
+  }
+
+  private queueMatches(tracks: readonly Track[]): boolean {
+    return (
+      this.state.queue.length === tracks.length &&
+      this.state.queue.every((entry, index) => entry.track === tracks[index])
+    );
+  }
+
+  private commitQueue(
+    queue: QueueEntry[],
+    current: number,
+    extra: Partial<PlayerState> = {},
+  ) {
+    this.commit({ ...extra, queue, current });
+    this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
+  }
+
+  private moveQueueSlot(from: number, to: number) {
+    const queue = this.state.queue;
+    if (!Number.isInteger(from) || from < 0 || from >= queue.length) return;
+    if (!Number.isFinite(to)) return;
+    const target = Math.max(0, Math.min(queue.length - 1, Math.trunc(to)));
+    if (from === target) return;
+    const selected = queue[this.state.current];
+    const nextQueue = [...queue];
+    const [entry] = nextQueue.splice(from, 1);
+    nextQueue.splice(target, 0, entry);
+    this.commitQueue(nextQueue, selected ? nextQueue.indexOf(selected) : -1);
+  }
+
+  private applyQueueRemoval(nextQueue: QueueEntry[]) {
+    const selected = this.state.queue[this.state.current];
+    if (nextQueue.length === this.state.queue.length) return;
+    if (!selected || nextQueue.includes(selected)) {
+      this.commitQueue(nextQueue, selected ? nextQueue.indexOf(selected) : -1);
+      return;
+    }
+    this.playbackRevision += 1;
+    this.wantsPlayback = false;
+    this.stopMedia();
+    const current = nextQueue.length
+      ? Math.min(Math.max(this.state.current, 0), nextQueue.length - 1)
+      : -1;
+    this.commitQueue(nextQueue, current, {
+      playing: false,
+      status: nextQueue.length ? 'stopped' : 'idle',
+      position: 0,
+      duration: nextQueue[current]?.track.duration ?? 0,
+      error: null,
+    });
+    this.emit({
+      type: 'track.changed',
+      track: this.getCurrentTrack(),
+      queueRevision: this.state.queueRevision,
+    });
+    this.emit({ type: 'state.changed', state: this.state.status });
+  }
+
   /**
-   * Swaps the queue for `nextTracks`, keeping the playing track selected by id
-   * and stopping playback only when that track is part of `removed`.
+   * Library imports/removals update queue slots by id (not by object identity),
+   * so a refreshed file keeps its place in the play queue.
    */
   private commitTrackChange(
     nextTracks: Track[],
     removed: readonly Track[],
     extra: Partial<PlayerState> = {},
   ) {
-    const currentTrack = this.state.tracks[this.state.current];
+    const currentEntry = this.state.queue[this.state.current];
     const removedIds = new Set(removed.map((track) => track.id));
-    const removesCurrent = !!currentTrack && removedIds.has(currentTrack.id);
-    let patch: Partial<PlayerState> = { ...extra, tracks: nextTracks };
+    const nextById = new Map(nextTracks.map((track) => [track.id, track]));
+    const removesCurrent = !!currentEntry && removedIds.has(currentEntry.track.id);
+    const nextQueue: QueueEntry[] = [];
+    for (const entry of this.state.queue) {
+      if (removedIds.has(entry.track.id)) continue;
+      const replacement = nextById.get(entry.track.id);
+      nextQueue.push(replacement && replacement !== entry.track ? { ...entry, track: replacement } : entry);
+    }
+    let patch: Partial<PlayerState> = { ...extra, tracks: nextTracks, queue: nextQueue };
 
     if (removesCurrent) {
       this.playbackRevision += 1;
       this.wantsPlayback = false;
       this.stopMedia();
-      this.playbackQueue = [];
-      const current = nextTracks.length ? Math.min(Math.max(this.state.current, 0), nextTracks.length - 1) : -1;
+      const current = nextQueue.length
+        ? Math.min(Math.max(this.state.current, 0), nextQueue.length - 1)
+        : -1;
       patch = {
         ...patch,
         current,
         playing: false,
-        status: nextTracks.length ? 'stopped' : 'idle',
+        status: nextQueue.length ? 'stopped' : 'idle',
         position: 0,
-        duration: nextTracks[current]?.duration ?? 0,
+        duration: nextQueue[current]?.track.duration ?? 0,
         error: null,
       };
-    } else if (currentTrack) {
-      const nextEntries = new Set(nextTracks);
-      patch.current = nextEntries.has(currentTrack)
-        ? nextTracks.indexOf(currentTrack)
-        : nextTracks.findIndex((track) => track.id === currentTrack.id);
-      this.playbackQueue = this.playbackQueue.filter((entry) => nextEntries.has(entry));
+    } else if (currentEntry) {
+      const selected = nextQueue.find((entry) => entry.id === currentEntry.id);
+      patch.current = selected
+        ? nextQueue.indexOf(selected)
+        : nextQueue.findIndex((entry) => entry.track.id === currentEntry.track.id);
     }
 
     this.commit(patch);

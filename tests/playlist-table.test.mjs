@@ -9,6 +9,7 @@ import {
   fitColumnWidth,
   formatDuration,
   moveColumnId,
+  selectionHiddenColumns,
 } from '../src/playlist-table.ts';
 
 const track = (overrides = {}) => ({
@@ -37,6 +38,14 @@ test('default column order covers every playlist column once', () => {
   assert.ok(!MENU_COLUMN_IDS.includes('select'));
   assert.equal(COLUMN_META.title.hideable, false, 'the title column must stay visible');
   assert.equal(COLUMN_META.select.fixedWidth, true);
+  assert.equal(COLUMN_META.index.fixedWidth, true);
+  for (const key of ['initialWidth', 'minWidth', 'maxWidth']) {
+    assert.equal(
+      COLUMN_META.index[key],
+      COLUMN_META.select[key],
+      `index and select must share the same ${key}`,
+    );
+  }
 });
 
 test('moving a column keeps the other columns in place', () => {
@@ -73,6 +82,21 @@ test('auto-fit reads the whole library including the header label', () => {
   assert.deepEqual(columnTextValues('title', tracks), ['标题', 'A']);
   assert.deepEqual(columnTextValues('index', tracks), ['#', '1']);
   assert.deepEqual(columnTextValues('select', tracks), []);
+});
+
+test('multi-select hides the index column without dropping other hidden columns', () => {
+  assert.deepEqual(selectionHiddenColumns(['select', 'cover'], true, true), ['cover', 'index']);
+  assert.deepEqual(selectionHiddenColumns(['select', 'index'], true, false), ['index']);
+});
+
+test('leaving multi-select restores the index column only when it started visible', () => {
+  assert.deepEqual(selectionHiddenColumns(['index'], false, true), ['select']);
+  assert.deepEqual(selectionHiddenColumns(['index', 'cover'], false, false), [
+    'index',
+    'cover',
+    'select',
+  ]);
+  assert.deepEqual(selectionHiddenColumns([], false, true), ['select']);
 });
 
 test('durations render like the previous playlist', () => {
