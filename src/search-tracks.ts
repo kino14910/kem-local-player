@@ -9,7 +9,7 @@ export interface SearchableTrack {
   readonly album?: string;
 }
 
-/** 命中项：`index` 是原始曲库下标，供 PlaylistView 的 Selection / playAt 使用。 */
+/** 命中项：`index` 是原始曲库下标，供 LibraryView 的行操作使用。 */
 export interface TrackMatch<T extends SearchableTrack = SearchableTrack> {
   track: T;
   index: number;

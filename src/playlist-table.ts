@@ -25,7 +25,7 @@ export interface PlaylistColumnMeta {
 
 export const PLAYLIST_COLUMNS: readonly PlaylistColumnMeta[] = [
   { id: 'select', label: '选择', initialWidth: 46, minWidth: 46, maxWidth: 46, hideable: false, fixedWidth: true },
-  { id: 'index', label: '#', initialWidth: 52, minWidth: 44, maxWidth: 96, hideable: true },
+  { id: 'index', label: '#', initialWidth: 46, minWidth: 46, maxWidth: 46, hideable: true, fixedWidth: true },
   { id: 'cover', label: '封面', initialWidth: 62, minWidth: 52, maxWidth: 96, hideable: true },
   { id: 'title', label: '标题', initialWidth: 320, minWidth: 160, maxWidth: 720, hideable: false, flexible: true },
   { id: 'album', label: '专辑', initialWidth: 220, minWidth: 96, maxWidth: 480, hideable: true, flexible: true },
@@ -45,6 +45,22 @@ export const MENU_COLUMN_IDS: readonly PlaylistColumnId[] = PLAYLIST_COLUMNS.fil
 export const DEFAULT_COLUMN_ORDER: readonly PlaylistColumnId[] = PLAYLIST_COLUMNS.map(
   (column) => column.id,
 );
+
+export function selectionHiddenColumns(
+  hidden: readonly PlaylistColumnId[],
+  enabled: boolean,
+  indexVisibleBefore: boolean,
+): PlaylistColumnId[] {
+  let next: PlaylistColumnId[] = enabled
+    ? hidden.filter((id) => id !== 'select')
+    : [...hidden.filter((id) => id !== 'select'), 'select']
+  if (enabled) {
+    if (!next.includes('index')) next = [...next, 'index']
+  } else if (indexVisibleBefore) {
+    next = next.filter((id) => id !== 'index')
+  }
+  return next
+}
 
 /** Horizontal cell padding plus slack for the ellipsis of the widest value. */
 const CELL_PADDING = 26;
@@ -110,13 +126,4 @@ export function moveColumnId(
   return next;
 }
 
-export function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '--:--';
-  const total = Math.round(seconds);
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const secondsPart = String(total % 60).padStart(2, '0');
-  return hours > 0
-    ? `${hours}:${String(minutes).padStart(2, '0')}:${secondsPart}`
-    : `${minutes}:${secondsPart}`;
-}
+export { formatDuration } from './format-time.ts';
