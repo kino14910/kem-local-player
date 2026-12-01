@@ -7,7 +7,7 @@
 | 导航页 | `src/PlayerMain.svelte` | 曲库列表、播放控制、进度与音量 |
 | 底栏 | `src/PlayerFooter.svelte` | 常驻主界面底部，切页不中断播放 |
 | 托盘 | `src/client.ts` | 托盘菜单控制播放 |
-| 状态 | `src/player-store.ts` | 单一 store，被导航页与底栏共同订阅 |
+| 状态 | `src/player-store.ts` | 每次激活创建独立 store，由该实例的导航页与底栏共同订阅 |
 | Host 曲库 | `host/index.ts` | SQLite、目录扫描、元数据与设置服务 |
 
 ## 旧版窗口播放器
@@ -54,7 +54,7 @@ pnpm dev
 
 - `kem.category` 使用 KEM 固定分类枚举（本插件为 `media`）；`kem.tags` 是小写 kebab-case 自由标签。二者参与市场搜索（如 `@category:"media" lyrics`），列表默认只展示分类；缺失分类会被迁移为 `other`。
 - `kem.client.root` 相对于 npm 包根目录；`kem.client.entry` 相对于该发布根目录，不包含 `dist/` 前缀。`host.mjs` 相对于包根目录，留在客户端发布根目录之外。
-- `host.mjs` 默认导出 `host-dist/host.mjs` 中的 Cordis 插件。Host 使用独立 SSR 构建，`better-sqlite3` 保持为运行时 external；发布包必须同时包含 `host.mjs` 和整个 `host-dist/`。
+- `host.mjs` 默认导出 `host-dist/host.mjs` 中的 Cordis 插件。Host 使用独立 SSR 构建，通过运行时内置的 `node:sqlite` 访问 SQLite。发布包包含 `host.mjs` 和整个 `host-dist/`。
 - `dist/client.js` 默认导出 Cordis 插件，并通过相对路径静态导入 `./chunks/player-state-<hash>.js`。导航页、底栏与桌面控制共享该 chunk 中的同一个播放器 store。导入或分发时保留整个 `dist/` 目录结构。
 - KEM 提供共享的 Svelte 客户端运行时。本产物实际使用的裸导入是 `svelte`、`svelte/internal/client`、`svelte/internal/disclose-version` 和 `svelte/store`。`svelte/reactivity` 也是宿主支持的入口，但目前没有用到。没有额外的裸导入或插件依赖，因此省略 `requires`。
 - 组件样式仍由 Svelte 注入（`css: 'injected'`）。`dist/` 只包含客户端 JS 模块；构建会检查入口、分块和外部依赖，并将全部客户端模块限制在 4 MiB 以内。
@@ -109,9 +109,9 @@ KEM 目前不向 Renderer 暴露绝对路径或目录选择桥接，所以目录
 
 Host 插件会在用户数据目录下创建 `local-player/library.sqlite3`，默认从实验性的 `ctx.baseUrl` 推导目录，也支持可选的 `dataDir` Host 配置。数据库启用外键、WAL 和 `busy_timeout`，通过 `PRAGMA user_version` 管理 Schema，并拒绝打开更高版本。
 
-Host 以 `localPlayerLibrary` 服务提供曲库读取、绝对路径目录导入、取消、进度和设置能力。导入按批次事务写入；重复扫描幂等，文件缺失只更新数据库状态，绝不修改、移动或删除音乐文件。歌词解析与缓存已迁出播放器；旧 `lyrics_json` 列仅为兼容既有 SQLite Schema，新导入将其写为 `null`。停用插件时会取消并等待在途导入结束，再关闭数据库。
+Host 以 `localPlayerLibrary` 服务提供曲库读取、绝对路径目录导入、取消、进度和设置能力。Host 可信配置 `allowedRoots` 接受绝对目录数组。服务只扫描规范化后位于这些根目录内的路径，配置缺省时拒绝导入。扫描串行执行，同一根可重扫，父子曲库根重叠时返回错误。导入按批次事务写入，文件缺失只更新数据库状态。歌词解析与缓存已迁出播放器；旧 `lyrics_json` 列仅为兼容既有 SQLite Schema，新导入将其写为 `null`。停用插件时会取消并等待在途导入结束，再关闭数据库。
 
-当前 KEM 尚没有通用 Host-to-Renderer RPC、返回绝对路径的目录选择器或本地媒体重开桥接，因此 Renderer 仍使用现有内存曲库，SQLite 服务尚未接入导航页与底栏。真实 KEM/Electron 环境中的 `better-sqlite3` 原生 ABI 也需要在发布前验证。详细边界和后续任务见 [`docs/sqlite-migration-plan.md`](./docs/sqlite-migration-plan.md)。
+当前 KEM 尚没有通用 Host-to-Renderer RPC、返回绝对路径的目录选择器或本地媒体重开桥接，因此 Renderer 仍使用现有内存曲库，SQLite 服务尚未接入导航页与底栏。Host 运行时须提供 `node:sqlite`。详细边界和后续任务见 [`docs/sqlite-migration-plan.md`](./docs/sqlite-migration-plan.md)。
 
 ## 验收
 

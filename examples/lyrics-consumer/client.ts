@@ -12,7 +12,7 @@ import type {
   LyricsProvider,
   LyricsService,
   PlayerApi,
-} from '../../packages/plugin-api/src/index.ts';
+} from '@kem/plugin-api';
 
 /** The subset of a Cordis context this plugin uses. */
 export interface LyricsConsumerContext {

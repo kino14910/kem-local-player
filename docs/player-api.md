@@ -13,14 +13,15 @@
 
 ```ts
 // src/client.ts（节选）
-registerPlayerApi(ctx, createPlayerApi(playerService));
+const service = new PlayerService();
+ctx.effect(() => () => service.dispose());
+registerPlayerApi(ctx, createPlayerApi(service));
 ```
 
 `registerPlayerApi(host, service)` 做两件事：
 
 1. `host.provide('player', api)`：服务归属 `local-player` 的 Fiber，同一 scope 重复注册会抛错。
-2. `host.effect(() => () => service.dispose())`：注册在 `provide` 之后，Cordis 按逆序释放，
-   因此卸载时 **先让 API 失效**，再把服务从 Context 移除，最后才销毁播放状态与音频。
+2. `host.effect(() => () => service.dispose())` 回收 API 实例。Cordis 在依赖方退出后回收提供方的服务与 effect。
 
 生命周期保证：
 
@@ -29,8 +30,8 @@ registerPlayerApi(ctx, createPlayerApi(playerService));
 | `local-player` 激活 | 注册 `player` 服务，`api.version === 1` |
 | 消费者插件激活 | Cordis 解析 `inject: ['player']` 后才执行 `apply` |
 | 消费者插件卸载 | 带 `scope` 的订阅随消费者 Fiber 释放；播放器不受影响 |
-| `local-player` 卸载 | 消费者 Fiber 自动卸载 → API 失效（`PLUGIN_INACTIVE`）→ 服务移除 → 播放器销毁 |
-| 重新启用 | 重新 `createPlayerApi(playerService)`，新的 API 实例，不复用旧引用 |
+| `local-player` 卸载 | 消费者 Fiber 自动卸载，随后服务移除、API 失效（`PLUGIN_INACTIVE`）、播放资源释放 |
+| 重新启用 | 创建新的 `PlayerService`、API 和底栏动作注册表 |
 
 API 失效后所有读取/控制都 reject `PLUGIN_INACTIVE`，旧订阅不再收到事件。
 
@@ -254,7 +255,7 @@ node --conditions=browser --test tests/*.test.mjs                 # 全量回归
   尚未提供；补齐需要扩展导入元数据，放在后续阶段。
 - `artwork.id` 目前无法解析为像素，宿主尚未提供封面读取接口；公开侧只保证引用稳定。
 - 队列 `add` 只能复制队列中已有条目，不能添加外部曲目；真正的导入仍走 UI/未来的库服务。
-- 能力标记只是声明式约束，不构成安全边界；所有插件共享同一渲染进程与同一 `playerService` 实例。
+- 能力标记只是声明式约束，不构成安全边界；同一个 Cordis 服务作用域内的消费者共享该次播放器激活的实例。
 - 播放速率固定为 1，`rate` 只有 0/1 两种取值；变速播放需要扩展引擎。
 - 无持久化：曲库、队列、会话都在内存中，Host 重启后清空（与 `docs/sqlite-migration-plan.md` 一致）。
 

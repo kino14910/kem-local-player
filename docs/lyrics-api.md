@@ -15,15 +15,17 @@
 ## 1. 注册与生命周期
 
 ```ts
-// src/client.ts（节选，实际顺序）
-registerPlayerApi(ctx, createPlayerApi(playerService));
+// src/client.ts（节选）
+const service = new PlayerService();
+ctx.effect(() => () => service.dispose());
+const playerApi = createPlayerApi(service);
+registerPlayerApi(ctx, playerApi);
 registerLyricsService(ctx, lyrics);
 registerLibrarySourceService(ctx, createLibrarySourceApi({ resolve }));
 ```
 
-- 每个服务都在 `apply` 末尾发布：`ctx.provide(name, api)` + `ctx.effect(() => () => dispose())`。
-- Cordis 逆序释放，卸载顺序是 `librarySource` → `lyrics` → `player`：
-  消费者先失去读取能力，再失去歌词服务，最后播放器状态与音频被销毁。
+- 每次 `apply` 发布新的服务实例，分别通过 `ctx.provide(name, api)` 和 `ctx.effect(() => () => dispose())` 绑定到当前 Fiber。
+- Cordis 等待依赖方卸载后，回收提供方服务、API 和播放资源。
 - 任一服务卸载后，旧引用调用都会 reject `PLUGIN_INACTIVE`；`lyrics.register` 同样失效。
 - 消费者插件通过 `inject` 声明依赖；`local-player` 卸载时 Cordis 会自动卸载依赖它的插件
   （`tests/lyrics-cordis.test.mjs` 有断言）。
