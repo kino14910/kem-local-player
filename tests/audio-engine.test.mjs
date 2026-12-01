@@ -218,6 +218,8 @@ test('initializes lazily and builds one reusable processing graph', async (t) =>
   assert.equal(context.gains.length, 4);
   assert.equal(context.filters.length, 10);
   assert.equal(media.loadCalls, 51);
+  await engine.play();
+  assert.equal(trackGain.gain.value, 1, 'zero-duration fade must keep the track audible');
 });
 
 test('maps play, seek, pause, stop and context lifecycle states', async (t) => {
@@ -306,6 +308,8 @@ test('dispose closes the context, releases media and disconnects every node', as
   assert.equal(media.listenerCount(), 0);
   assert.equal(contexts[0].closeCalls, 1);
   assert.equal(contexts[0].onstatechange, null);
+  assert.equal(engine.getAnalyserNode(), null);
+  assert.equal(engine.getSnapshot().trackId, null);
   assert.ok(contexts[0].sources[0].disconnects > 0);
   assert.ok(contexts[0].gains.every((node) => node.disconnects > 0));
   assert.ok(contexts[0].filters.every((node) => node.disconnects > 0));

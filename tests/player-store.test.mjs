@@ -2,19 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { get } from 'svelte/store';
 import { id3Frame, syltFrame, synchsafe } from './sylt-fixture.mjs';
-import {
-  disposePlayer,
-  next,
-  observeHostBoot,
-  playAt,
-  player,
-  seek,
-  selectFolder,
-  setAutoPlayOnImport,
-  setFadeEnabled,
-  setVolume,
-  toggle,
-} from '../src/player-store.ts';
+import { PlayerService } from '../src/core/player-service.ts';
+import { createPlayerStore } from '../src/player-store.ts';
 
 const encode = new TextEncoder();
 const frontPng = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1]);
@@ -110,6 +99,8 @@ class FakeNode {
 }
 
 function installAudio(t) {
+  const service = new PlayerService();
+  const player = createPlayerStore(service);
   const listeners = new Map();
   const audio = {
     volume: 1,
@@ -182,17 +173,17 @@ function installAudio(t) {
   globalThis.AudioContext = FakeAudioContext;
   globalThis.document = { createElement: () => audio };
   t.after(async () => {
-    await disposePlayer();
+    await service.dispose();
     if (originalAudioContext === undefined) delete globalThis.AudioContext;
     else globalThis.AudioContext = originalAudioContext;
     if (originalDocument === undefined) delete globalThis.document;
     else globalThis.document = originalDocument;
   });
-  return { audio, contexts };
+  return { audio, contexts, service, player };
 }
 
-function hydrate(tracks, current = 0, patch = {}) {
-  player.set({
+function hydrate(service, tracks, current = 0, patch = {}) {
+  service.setState({
     tracks,
     current,
     playing: false,
@@ -224,7 +215,7 @@ function track(id, duration = 120) {
 }
 
 test('folder import filters files, sorts by relative path and discovers sidecars', async (t) => {
-  installAudio(t);
+  const { player, service } = installAudio(t);
   const revoked = [];
   const created = [];
   let coverCount = 0;
@@ -243,8 +234,8 @@ test('folder import filters files, sorts by relative path and discovers sidecars
   };
   try {
     // Import autoplay is opt-in now; this test covers the enabled path.
-    setAutoPlayOnImport(true);
-    await selectFolder([
+    service.setAutoPlayOnImport(true);
+    await service.selectFolder([
       file('Music/B/01.flac'),
       file('Music/A/02.LRC', '[00:00.10]不应读取的歌词'),
       file('Music/A/01.lrc', '[00:02.00]其他目录歌词'),
@@ -281,10 +272,10 @@ test('folder import filters files, sorts by relative path and discovers sidecars
     assert.equal(state.tracks[1].sidecar, undefined);
     assert.equal(state.current, 0);
     assert.equal(state.playing, true);
-    await seek(1);
+    await service.seek(1);
     assert.equal(new Set(state.tracks.map((track) => track.id)).size, state.tracks.length);
     assert.ok(state.tracks.every((track) => typeof track.id === 'string' && track.id.length > 0));
-    await disposePlayer();
+    await service.dispose();
   } finally {
     if (originalCreate === undefined) delete URL.createObjectURL;
     else URL.createObjectURL = originalCreate;
@@ -300,7 +291,7 @@ test('folder import filters files, sorts by relative path and discovers sidecars
 });
 
 test('a rescan keeps the track identity and picks up a new sidecar', async (t) => {
-  installAudio(t);
+  const { player, service } = installAudio(t);
   const relative = (path, content = '') => {
     const value = new File([content], path.slice(path.lastIndexOf('/') + 1));
     Object.defineProperty(value, 'webkitRelativePath', { value: path });
@@ -309,11 +300,11 @@ test('a rescan keeps the track identity and picks up a new sidecar', async (t) =
   // The same File instance keeps size/mtime, so the rescan reuses the track.
   const audio = wavFile('Music/A/01.WAV', { title: 'One', artist: 'A' });
 
-  await selectFolder([audio]);
+  await service.selectFolder([audio]);
   const before = get(player).tracks[0];
   assert.equal(before.sidecar, undefined);
 
-  await selectFolder([audio, relative('Music/A/01.lrc', '[00:01.00]sidecar')]);
+  await service.selectFolder([audio, relative('Music/A/01.lrc', '[00:01.00]sidecar')]);
   const after = get(player).tracks[0];
   assert.equal(after.id, before.id, 'the audio file keeps its identity and source handle');
   assert.equal(after.sidecar?.name, '01.lrc');
@@ -321,30 +312,30 @@ test('a rescan keeps the track identity and picks up a new sidecar', async (t) =
 });
 
 test('metadata duration drives the progress range and seek bounds', async (t) => {
-  const { audio } = installAudio(t);
-  hydrate([track('one')]);
-  await playAt(0);
+  const { audio, player, service } = installAudio(t);
+  hydrate(service, [track('one')]);
+  await service.playAt(0);
   assert.equal(get(player).duration, 120);
 
-  await seek(180);
+  await service.seek(180);
   assert.equal(audio.currentTime, 120);
-  await seek(-1);
+  await service.seek(-1);
   assert.equal(audio.currentTime, 0);
 
-  hydrate([track('one', 0)]);
+  hydrate(service, [track('one', 0)]);
   audio.duration = 999;
   audio.emit('loadedmetadata');
   assert.equal(get(player).duration, 999);
 });
 
 test('rejected playback keeps the imported track selected without rejecting', async (t) => {
-  const { audio } = installAudio(t);
+  const { audio, player, service } = installAudio(t);
   audio.play = async () => {
     throw new DOMException('Autoplay blocked', 'NotAllowedError');
   };
-  hydrate([track('one')], -1);
+  hydrate(service, [track('one')], -1);
 
-  await assert.doesNotReject(playAt(0));
+  await assert.doesNotReject(service.playAt(0));
   const state = get(player);
   assert.equal(state.tracks.length, 1);
   assert.equal(state.current, 0);
@@ -356,22 +347,22 @@ test('rejected playback keeps the imported track selected without rejecting', as
 });
 
 test('a new Host boot drops media created before the restart', async (t) => {
-  installAudio(t);
+  const { player, service } = installAudio(t);
   const revoked = [];
   const original = URL.revokeObjectURL;
   URL.revokeObjectURL = (url) => revoked.push(url);
   try {
-    await observeHostBoot('boot-a');
-    hydrate([
+    await service.observeHostBoot('boot-a');
+    hydrate(service, [
       { ...track('one'), cover: 'blob:cover-one' },
       track('two'),
     ], 1, { playing: true, status: 'playing', position: 12, volume: 0.4 });
 
-    await observeHostBoot('boot-a');
+    await service.observeHostBoot('boot-a');
     assert.equal(get(player).tracks.length, 2);
     assert.deepEqual(revoked, []);
 
-    await observeHostBoot('boot-b');
+    await service.observeHostBoot('boot-b');
     const state = get(player);
     assert.deepEqual(state.tracks, []);
     assert.equal(state.current, -1);
@@ -389,13 +380,13 @@ test('a new Host boot drops media created before the restart', async (t) => {
 });
 
 test('fade delays track changes and pause until the engine fade completes', async (t) => {
-  const { audio, contexts } = installAudio(t);
+  const { audio, contexts, player, service } = installAudio(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  hydrate([track('one'), track('two')], 0, { playing: true, status: 'playing', position: 10 });
-  await playAt(0);
+  hydrate(service, [track('one'), track('two')], 0, { playing: true, status: 'playing', position: 10 });
+  await service.playAt(0);
   const trackGain = contexts[0].gains[0].gain;
 
-  const switching = next();
+  const switching = service.next();
   await Promise.resolve();
   assert.equal(audio.src, 'blob:one');
   t.mock.timers.tick(500);
@@ -403,28 +394,28 @@ test('fade delays track changes and pause until the engine fade completes', asyn
   assert.equal(audio.src, 'blob:two');
   assert.ok(trackGain.calls.some(([kind, value]) => kind === 'ramp' && value === 1));
 
-  const pausing = toggle();
+  const pausing = service.toggle();
   await Promise.resolve();
   assert.equal(audio.paused, false);
   t.mock.timers.tick(500);
   await pausing;
   assert.equal(audio.paused, true);
 
-  await toggle();
+  await service.toggle();
   assert.equal(get(player).playing, true);
   assert.equal(audio.paused, false);
 });
 
 test('disabling fade switches tracks and pauses immediately', async (t) => {
-  const { audio, contexts } = installAudio(t);
-  hydrate([track('one'), track('two')], 0, { playing: true, status: 'playing', position: 10 });
-  await playAt(0);
-  setFadeEnabled(false);
-  await next();
+  const { audio, contexts, player, service } = installAudio(t);
+  hydrate(service, [track('one'), track('two')], 0, { playing: true, status: 'playing', position: 10 });
+  await service.playAt(0);
+  service.setFadeEnabled(false);
+  await service.next();
   assert.equal(audio.src, 'blob:two');
-  await toggle();
+  await service.toggle();
   assert.equal(audio.paused, true);
   assert.equal(get(player).playing, false);
-  setVolume(0.3);
+  service.setVolume(0.3);
   assert.equal(contexts[0].gains[1].gain.value, 0.3);
 });

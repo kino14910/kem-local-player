@@ -2,7 +2,7 @@ import type {
   LibrarySourceApi,
   TrackSourceHandle,
   TrackSourceReader,
-} from '../../packages/plugin-api/src/index.ts';
+} from '@kem/plugin-api';
 import { LibrarySourceError, ServiceError } from './errors.ts';
 import { registerService, type ServiceHost } from './register-service.ts';
 

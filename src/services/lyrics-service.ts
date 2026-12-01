@@ -5,7 +5,7 @@ import type {
   PlayerApi,
   PlayerTrack,
   TrackSourceHandle,
-} from '../../packages/plugin-api/src/index.ts';
+} from '@kem/plugin-api';
 import { ServiceError } from './errors.ts';
 import { normalizeLyricsDocument } from './lyrics-document.ts';
 import { registerService, type ServiceHost } from './register-service.ts';

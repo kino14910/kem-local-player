@@ -18,7 +18,7 @@ import type {
   Subscription,
   VolumeCommand,
   VolumeState,
-} from '../../packages/plugin-api/src/index.ts';
+} from '@kem/plugin-api';
 
 export interface Track {
   id: string;
@@ -170,8 +170,9 @@ export class PlayerService {
   private lastEngineSnapshot: ReturnType<AudioEngine['getSnapshot']> | undefined;
   private hostBoot?: string;
   private playbackRevision = 0;
-  private playbackQueue: string[] = [];
+  private playbackQueue: Track[] = [];
   private importRevision = 0;
+  private readonly activeImports = new Set<Promise<DirectoryImportResult[]>>();
   private wantsPlayback = false;
   private resetting = false;
   private clockAnchor = 0;
@@ -366,11 +367,10 @@ export class PlayerService {
       if (position.kind === 'index') {
         insertAt = Math.max(0, Math.min(tracks.length, Math.trunc(position.index)));
       }
-      const currentId = this.state.tracks[this.state.current]?.id;
-      tracks.splice(insertAt, 0, ...additions);
-      const current = currentId
-        ? tracks.findIndex((track) => track.id === currentId)
-        : this.state.current;
+      const selected = tracks[this.state.current];
+      // Duplicate queue entries share media but have distinct object identity.
+      tracks.splice(insertAt, 0, ...additions.map((track) => ({ ...track })));
+      const current = selected ? tracks.indexOf(selected) : -1;
       this.commit({ tracks, current });
       this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
     },
@@ -393,10 +393,8 @@ export class PlayerService {
       const tracks = [...this.state.tracks];
       const [track] = tracks.splice(from, 1);
       tracks.splice(to, 0, track);
-      const currentId = this.state.tracks[this.state.current]?.id;
-      const current = currentId
-        ? tracks.findIndex((item) => item.id === currentId)
-        : this.state.current;
+      const selected = this.state.tracks[this.state.current];
+      const current = selected ? tracks.indexOf(selected) : -1;
       this.commit({ tracks, current });
       this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
     },
@@ -404,15 +402,8 @@ export class PlayerService {
     clear: async (input?: { keepCurrent?: boolean }): Promise<void> => {
       const current = this.state.tracks[this.state.current];
       if (input?.keepCurrent && current) {
-        for (const track of this.state.tracks) {
-          if (track.id !== current.id) this.revokeTrack(track);
-        }
-        this.commit({
-          tracks: [current],
-          current: 0,
-          position: 0,
-          duration: current.duration,
-        });
+        this.commitTrackChange([current], this.state.tracks.filter((track) => track.id !== current.id));
+        return;
       } else {
         this.clearMedia();
         this.commit({
@@ -445,7 +436,17 @@ export class PlayerService {
    * Importing only fills the library; whether playback starts afterwards is
    * decided by the user's `local-player.autoPlayOnImport` setting.
    */
-  async addMusicDirectory(files: FileList | File[]): Promise<DirectoryImportResult[]> {
+  addMusicDirectory(files: FileList | File[]): Promise<DirectoryImportResult[]> {
+    const revision = this.importRevision;
+    const { promise, resolve, reject } = Promise.withResolvers<DirectoryImportResult[]>();
+    this.activeImports.add(promise);
+    const release = () => this.activeImports.delete(promise);
+    void promise.then(release, release);
+    void this.importDirectories(files, revision).then(resolve, reject);
+    return promise;
+  }
+
+  private async importDirectories(files: FileList | File[], revision: number): Promise<DirectoryImportResult[]> {
     const entries = collectDirectoryEntries(files);
     if (!entries.length) {
       return [
@@ -465,9 +466,44 @@ export class PlayerService {
 
     const results: DirectoryImportResult[] = [];
     for (const group of groupDirectoryEntries(entries)) {
-      results.push(await this.importDirectory(group));
+      if (revision !== this.importRevision) break;
+      results.push(await this.importDirectory(group, revision));
     }
     return results;
+  }
+
+  /**
+   * Removes tracks whose files are already in the OS trash. Playback, the
+   * album queue and Blob URLs are updated by `commitTrackChange`; directory
+   * counts stay consistent with the visible library.
+   */
+  async removeTracks(trackIds: readonly string[]): Promise<number> {
+    const removedIds = new Set(trackIds);
+    const removed = this.state.tracks.filter((track) => removedIds.has(track.id));
+    if (!removed.length) return 0;
+
+    const counts = new Map<string, number>();
+    for (const track of removed) {
+      counts.set(track.directoryId, (counts.get(track.directoryId) ?? 0) + 1);
+    }
+    const musicDirectories = this.state.musicDirectories.map((directory) => {
+      const count = counts.get(directory.id);
+      if (!count) return directory;
+      const trackCount = Math.max(0, directory.trackCount - count);
+      return {
+        ...directory,
+        trackCount,
+        status: trackCount === 0 && directory.status === 'ready' ? 'empty' : directory.status,
+        updatedAt: Date.now(),
+      };
+    });
+
+    this.commitTrackChange(
+      this.state.tracks.filter((track) => !removedIds.has(track.id)),
+      removed,
+      { musicDirectories },
+    );
+    return removed.length;
   }
 
   /** Removes a directory and its tracks from the library only; files stay on disk. */
@@ -482,7 +518,7 @@ export class PlayerService {
     );
   }
 
-  private async importDirectory(entries: DirectoryEntry[]): Promise<DirectoryImportResult> {
+  private async importDirectory(entries: DirectoryEntry[], revision: number): Promise<DirectoryImportResult> {
     const { rootName, rootKey } = entries[0];
     const signature = directorySignature(entries);
     const existing = this.state.musicDirectories.find((entry) => entry.pathKey === rootKey);
@@ -570,17 +606,28 @@ export class PlayerService {
       }
     }
 
-    const revision = this.importRevision;
+    const isCurrent = () => revision === this.importRevision &&
+      this.state.musicDirectories.some((entry) => entry.id === directoryId);
+    const cancelled = (): DirectoryImportResult => ({
+      status: 'cancelled',
+      directoryId,
+      name: rootName,
+      path: rootName,
+      trackCount: 0,
+      added: 0,
+      removed: 0,
+      warningCount: 0,
+      message: `「${rootName}」的导入已取消。`,
+    });
     const imported: Track[] = [];
     const fresh: Track[] = [];
     let warningCount = 0;
 
     try {
       for (let offset = 0; offset < audioEntries.length; offset += IMPORT_CHUNK_SIZE) {
-        // A host restart or dispose resets the library; stop writing progress into it.
-        if (revision !== this.importRevision) break;
+        if (!isCurrent()) break;
         const chunk = audioEntries.slice(offset, offset + IMPORT_CHUNK_SIZE);
-        const batch = await Promise.all(
+        const batch = await Promise.allSettled(
           chunk.map(async (entry) => {
             const previous = reusable.get(entry.relativePath);
             if (
@@ -594,26 +641,17 @@ export class PlayerService {
             return { ...created, reused: false };
           }),
         );
-        for (const item of batch) {
+        for (const result of batch) {
+          if (result.status === 'rejected') continue;
+          const item = result.value;
           imported.push(item.track);
           if (item.reused) continue;
           fresh.push(item.track);
           if (item.warning) warningCount += 1;
         }
-        if (revision !== this.importRevision) {
-          for (const track of fresh) this.revokeTrack(track);
-          return {
-            status: 'cancelled',
-            directoryId,
-            name: rootName,
-            path: rootName,
-            trackCount: 0,
-            added: 0,
-            removed: 0,
-            warningCount: 0,
-            message: `「${rootName}」的导入已取消。`,
-          };
-        }
+        if (!isCurrent()) break;
+        const failure = batch.find((result) => result.status === 'rejected');
+        if (failure) throw failure.reason;
         this.commit({
           musicDirectories: replaceDirectory(this.state.musicDirectories, {
             ...directory,
@@ -623,7 +661,8 @@ export class PlayerService {
         });
       }
     } catch (error) {
-      for (const track of fresh) this.revokeTrack(track);
+      this.revokeTracks(fresh);
+      if (!isCurrent()) return cancelled();
       const message = describeError(error);
       this.commit({
         musicDirectories: replaceDirectory(this.state.musicDirectories, {
@@ -648,35 +687,9 @@ export class PlayerService {
       };
     }
 
-    if (revision !== this.importRevision) {
-      for (const track of fresh) this.revokeTrack(track);
-      return {
-        status: 'cancelled',
-        directoryId,
-        name: rootName,
-        path: rootName,
-        trackCount: 0,
-        added: 0,
-        removed: 0,
-        warningCount: 0,
-        message: `「${rootName}」的导入已取消。`,
-      };
-    }
-
-    // The directory may have been removed from the dialog while it was importing.
-    if (!this.state.musicDirectories.some((entry) => entry.id === directoryId)) {
-      for (const track of fresh) this.revokeTrack(track);
-      return {
-        status: 'cancelled',
-        directoryId,
-        name: rootName,
-        path: rootName,
-        trackCount: 0,
-        added: 0,
-        removed: 0,
-        warningCount: 0,
-        message: `「${rootName}」的导入已取消。`,
-      };
+    if (!isCurrent()) {
+      this.revokeTracks(fresh);
+      return cancelled();
     }
 
     // Pair every imported track with a same-directory `.lrc`. Discovery is
@@ -749,12 +762,20 @@ export class PlayerService {
     const picture = selectCover(
       metadata?.common.picture?.filter((entry) => /^image\//i.test(entry.format)),
     );
-    const cover = picture?.data.byteLength
-      ? URL.createObjectURL(new Blob([new Uint8Array(picture.data)], { type: picture.format }))
-      : undefined;
+    const id = this.createId();
+    const url = URL.createObjectURL(file);
+    let cover: string | undefined;
+    try {
+      if (picture?.data.byteLength) {
+        cover = URL.createObjectURL(new Blob([new Uint8Array(picture.data)], { type: picture.format }));
+      }
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    }
     return {
       track: {
-        id: this.createId(),
+        id,
         name: file.name,
         title:
           metadata?.common.title?.trim() ||
@@ -771,7 +792,7 @@ export class PlayerService {
           typeof parsedDuration === 'number' && Number.isFinite(parsedDuration)
             ? parsedDuration
             : 0,
-        url: URL.createObjectURL(file),
+        url,
         directoryId,
         relativePath,
         sizeBytes: file.size,
@@ -806,11 +827,11 @@ export class PlayerService {
 
   async playAlbum(indices: readonly number[]) {
     const queue = [...new Set(indices)]
-      .map((index) => this.state.tracks[index]?.id)
-      .filter((id): id is string => !!id);
+      .map((index) => this.state.tracks[index])
+      .filter((track): track is Track => !!track);
     if (!queue.length) return;
     this.playbackQueue = queue;
-    await this.playTrack(this.state.tracks.findIndex((track) => track.id === queue[0]));
+    await this.playTrack(this.state.tracks.indexOf(queue[0]));
   }
 
   private async playTrack(index: number) {
@@ -834,6 +855,7 @@ export class PlayerService {
     });
     this.emit({ type: 'state.changed', state: this.state.status });
 
+    if (revision !== this.playbackRevision || this.resetting) return;
     const engine = this.ensureEngine();
     this.applyVolume();
     await engine.load(
@@ -903,11 +925,11 @@ export class PlayerService {
 
   async next() {
     if (!this.state.tracks.length) return;
-    const currentId = this.state.tracks[this.state.current]?.id;
-    const queuePosition = currentId ? this.playbackQueue.indexOf(currentId) : -1;
+    const current = this.state.tracks[this.state.current];
+    const queuePosition = current ? this.playbackQueue.indexOf(current) : -1;
     if (queuePosition >= 0) {
-      const nextId = this.playbackQueue[(queuePosition + 1) % this.playbackQueue.length];
-      const index = this.state.tracks.findIndex((track) => track.id === nextId);
+      const next = this.playbackQueue[(queuePosition + 1) % this.playbackQueue.length];
+      const index = this.state.tracks.indexOf(next);
       if (index >= 0) {
         await this.playTrack(index);
         return;
@@ -919,12 +941,12 @@ export class PlayerService {
 
   async previous() {
     if (!this.state.tracks.length) return;
-    const currentId = this.state.tracks[this.state.current]?.id;
-    const queuePosition = currentId ? this.playbackQueue.indexOf(currentId) : -1;
+    const current = this.state.tracks[this.state.current];
+    const queuePosition = current ? this.playbackQueue.indexOf(current) : -1;
     if (queuePosition >= 0) {
-      const previousId =
+      const previous =
         this.playbackQueue[(queuePosition - 1 + this.playbackQueue.length) % this.playbackQueue.length];
-      const index = this.state.tracks.findIndex((track) => track.id === previousId);
+      const index = this.state.tracks.indexOf(previous);
       if (index >= 0) {
         await this.playTrack(index);
         return;
@@ -992,8 +1014,8 @@ export class PlayerService {
   }
 
   async dispose() {
+    const imports = [...this.activeImports];
     this.importRevision += 1;
-    this.playbackRevision += 1;
     this.resetting = true;
     this.clearMedia();
     const closing = this.detachEngine();
@@ -1004,7 +1026,7 @@ export class PlayerService {
     this.notifyState();
     this.emit({ type: 'track.changed', track: null, queueRevision: 0 });
     this.emit({ type: 'state.changed', state: 'idle' });
-    await closing;
+    await Promise.all([closing, Promise.allSettled(imports)]);
   }
 
   async observeHostBoot(bootId: string | undefined) {
@@ -1013,8 +1035,8 @@ export class PlayerService {
     this.hostBoot = bootId;
     if (first) return;
 
+    const imports = [...this.activeImports];
     this.importRevision += 1;
-    this.playbackRevision += 1;
     this.resetting = true;
     this.clearMedia();
     const closing = this.detachEngine();
@@ -1033,7 +1055,7 @@ export class PlayerService {
     this.notifyState();
     this.emit({ type: 'track.changed', track: null, queueRevision: 0 });
     this.emit({ type: 'state.changed', state: 'idle' });
-    await closing;
+    await Promise.all([closing, Promise.allSettled(imports)]);
   }
 
   /** A new player session: fresh identity and a sequence that restarts. */
@@ -1126,8 +1148,19 @@ export class PlayerService {
     this.playbackRevision += 1;
     this.wantsPlayback = false;
     this.playbackQueue = [];
-    this.engine?.stop();
-    for (const track of this.state.tracks) this.revokeTrack(track);
+    this.stopMedia();
+    this.revokeTracks(this.state.tracks);
+  }
+
+  private stopMedia() {
+    const resetting = this.resetting;
+    this.resetting = true;
+    try {
+      this.engine?.stop();
+      this.lastEngineSnapshot = undefined;
+    } finally {
+      this.resetting = resetting;
+    }
   }
 
   private commit(patch: Partial<PlayerState>) {
@@ -1152,14 +1185,14 @@ export class PlayerService {
     const currentTrack = this.state.tracks[this.state.current];
     const removedIds = new Set(removed.map((track) => track.id));
     const removesCurrent = !!currentTrack && removedIds.has(currentTrack.id);
-    let current = this.state.current;
     let patch: Partial<PlayerState> = { ...extra, tracks: nextTracks };
 
     if (removesCurrent) {
-      void this.engine?.pause();
+      this.playbackRevision += 1;
       this.wantsPlayback = false;
+      this.stopMedia();
       this.playbackQueue = [];
-      current = nextTracks.length ? Math.min(Math.max(this.state.current, 0), nextTracks.length - 1) : -1;
+      const current = nextTracks.length ? Math.min(Math.max(this.state.current, 0), nextTracks.length - 1) : -1;
       patch = {
         ...patch,
         current,
@@ -1170,13 +1203,15 @@ export class PlayerService {
         error: null,
       };
     } else if (currentTrack) {
-      current = nextTracks.findIndex((track) => track.id === currentTrack.id);
-      patch.current = current;
-      this.playbackQueue = this.playbackQueue.filter((id) => !removedIds.has(id));
+      const nextEntries = new Set(nextTracks);
+      patch.current = nextEntries.has(currentTrack)
+        ? nextTracks.indexOf(currentTrack)
+        : nextTracks.findIndex((track) => track.id === currentTrack.id);
+      this.playbackQueue = this.playbackQueue.filter((entry) => nextEntries.has(entry));
     }
 
     this.commit(patch);
-    for (const track of removed) this.revokeTrack(track);
+    this.revokeTracks(removed);
     this.emit({ type: 'queue.changed', revision: this.state.queueRevision });
     if (removesCurrent) {
       this.emit({
@@ -1221,9 +1256,13 @@ export class PlayerService {
     return Math.max(0, Math.min(position, this.state.duration || Infinity));
   }
 
-  private revokeTrack(track: Track) {
-    URL.revokeObjectURL(track.url);
-    if (track.cover) URL.revokeObjectURL(track.cover);
+  private revokeTracks(tracks: readonly Track[]) {
+    const urls = new Set<string>();
+    for (const track of tracks) {
+      urls.add(track.url);
+      if (track.cover) urls.add(track.cover);
+    }
+    for (const url of urls) URL.revokeObjectURL(url);
   }
 
   /**
@@ -1340,5 +1379,3 @@ function describeError(error: unknown): string {
   if (typeof error === 'string' && error) return error;
   return '无法读取音频文件';
 }
-
-export const playerService = new PlayerService();

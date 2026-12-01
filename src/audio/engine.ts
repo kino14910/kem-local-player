@@ -115,11 +115,13 @@ export class WebAudioEngine implements AudioEngine {
     try {
       const context = this.ensureContext();
       if (context.state === 'suspended') await context.resume();
+      if (this.disposed) return;
       this.patch({
         contextState: toContextStatus(context.state),
         needsUserGesture: context.state !== 'running',
       });
     } catch (error) {
+      if (this.disposed) return;
       this.patch({
         needsUserGesture: true,
         error: toEngineError(error),
@@ -272,9 +274,14 @@ export class WebAudioEngine implements AudioEngine {
     this.releaseMedia();
     this.session?.dispose();
     this.graph?.dispose();
+    const context = this.context;
     this.currentTrack = undefined;
-    if (this.context && this.context.state !== 'closed') await this.context.close().catch(() => {});
-    this.patch({ phase: 'closed', contextState: 'closed', canSeek: false });
+    this.context = undefined;
+    this.graph = undefined;
+    this.session = undefined;
+    this.media = undefined;
+    if (context && context.state !== 'closed') await context.close().catch(() => {});
+    this.patch({ phase: 'closed', contextState: 'closed', canSeek: false, trackId: null });
     this.listeners.clear();
   }
 
@@ -395,7 +402,8 @@ export class WebAudioEngine implements AudioEngine {
       this.patch({ needsUserGesture: true, error: toEngineError(error) });
       throw error;
     }
-    if (fadeIn) graph.fadeTrackGain(0, 0);
+    const fadeMs = fadeIn ? this.options.fadeDurationMs : 0;
+    if (fadeMs > 0) graph.fadeTrackGain(0, 0);
     else graph.resetTrackGain();
     await session.media.play();
     if (revision !== this.generation || this.disposed) return;
@@ -406,7 +414,7 @@ export class WebAudioEngine implements AudioEngine {
       needsUserGesture: false,
       error: undefined,
     });
-    if (fadeIn && this.options.fadeDurationMs > 0) graph.fadeTrackGain(1, this.options.fadeDurationMs);
+    if (fadeMs > 0) graph.fadeTrackGain(1, fadeMs);
   }
 
   private fadeTrackGain(target: number, durationMs: number, revision: number) {

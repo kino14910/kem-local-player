@@ -302,20 +302,22 @@ test('concurrent folder imports keep both directories and start playback at most
 
 test('the host setting reaches the shared player store and only commits on change', async () => {
   const { get } = await import('svelte/store');
-  const { player, setAutoPlayOnImport, disposePlayer } = await import('../src/player-store.ts');
+  const { createPlayerStore } = await import('../src/player-store.ts');
+  const service = new PlayerService();
+  const player = createPlayerStore(service);
   const key = autoPlayOnImportSettingKey;
   try {
     assert.equal(get(player).autoPlayOnImport, false);
-    setAutoPlayOnImport(readAutoPlayOnImport(snapshotOf({ [key]: true })));
+    service.setAutoPlayOnImport(readAutoPlayOnImport(snapshotOf({ [key]: true })));
     assert.equal(get(player).autoPlayOnImport, true);
     const revision = get(player).revision;
-    setAutoPlayOnImport(true);
+    service.setAutoPlayOnImport(true);
     assert.equal(get(player).revision, revision, 'unchanged settings must not churn state');
-    setAutoPlayOnImport(readAutoPlayOnImport(snapshotOf({ [key]: false })));
+    service.setAutoPlayOnImport(readAutoPlayOnImport(snapshotOf({ [key]: false })));
     assert.equal(get(player).autoPlayOnImport, false);
-    setAutoPlayOnImport(readAutoPlayOnImport(null));
+    service.setAutoPlayOnImport(readAutoPlayOnImport(null));
     assert.equal(get(player).autoPlayOnImport, false);
   } finally {
-    await disposePlayer();
+    await service.dispose();
   }
 });

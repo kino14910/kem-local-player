@@ -192,13 +192,13 @@ test('queue commands preserve the current track identity and revoke removed medi
 
     await service.queue.move({ trackId: 'a', toIndex: 2 });
     assert.deepEqual(service.getState().tracks.map((item) => item.id), ['a', 'b', 'a']);
-    assert.equal(service.getState().current, 0);
+    assert.equal(service.getState().current, 2);
 
     await service.queue.remove({ trackIds: ['a'] });
     assert.deepEqual(service.getState().tracks.map((item) => item.id), ['b']);
     assert.equal(service.getState().current, 0);
     assert.equal(service.getState().status, 'stopped');
-    assert.deepEqual(revoked.sort(), ['blob:a', 'blob:a']);
+    assert.deepEqual(revoked, ['blob:a']);
 
     await service.queue.clear({ keepCurrent: true });
     assert.deepEqual(service.getState().tracks.map((item) => item.id), ['b']);

@@ -2,7 +2,7 @@ import type {
   LyricLine,
   LyricWord,
   LyricsDocument,
-} from '../../packages/plugin-api/src/index.ts';
+} from '@kem/plugin-api';
 import { LyricsDocumentError } from './errors.ts';
 
 /** Refuse pathological payloads before they reach the UI. */

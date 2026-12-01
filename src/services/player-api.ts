@@ -13,7 +13,7 @@ import type {
   Subscription,
   VolumeCommand,
   VolumeState,
-} from '../../packages/plugin-api/src/index.ts';
+} from '@kem/plugin-api';
 import type { PlayerService } from '../core/player-service.ts';
 import { PlayerApiError } from './errors.ts';
 import { registerService, type ServiceHost } from './register-service.ts';
