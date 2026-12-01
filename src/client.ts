@@ -22,7 +22,7 @@ import { registerService, type ServiceHost } from './services/register-service.t
 import { createShortcutSignal } from './services/shortcut-signal.ts';
 import { createTrackFiles } from './services/track-files.ts';
 import { readShortcutSignal } from './sdk/settings.ts';
-import tailwindStyles from './tailwind.css?inline';
+import styles from './index.css?inline';
 
 interface ClientContext
   extends Pick<
@@ -64,7 +64,7 @@ export default {
     ctx.effect(() => {
       const style = document.createElement('style');
       style.dataset.plugin = 'kem-local-player';
-      style.textContent = tailwindStyles;
+      style.textContent = styles;
       document.head.append(style);
       return () => style.remove();
     });

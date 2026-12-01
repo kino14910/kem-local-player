@@ -1,0 +1,5 @@
+@import "./tailwind.css";
+@import "./themes/rem.css";
+@import '@skeletonlabs/skeleton';
+@import '@skeletonlabs/skeleton-svelte';
+@import '@skeletonlabs/skeleton/themes/cerberus';

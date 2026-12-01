@@ -1,1 +1,169 @@
-@import "tailwindcss";
+/* KEM host sets data-theme / data-mode on <html>. Keep the plugin's rem theme
+   token copy scoped to [data-theme='rem']; no preflight or :root/html/body rules. */
+@import 'tailwindcss';
+@custom-variant dark (&:where([data-mode='dark'], [data-mode='dark'] *));
+@source inline("preset-filled-brand preset-tonal-brand preset-outlined-brand");
+
+/* Skeleton-compatible buttons. Values resolve from the active KEM theme. */
+@utility btn {
+  --btn-size: var(--text-base, 1rem);
+  border-radius: var(--radius-base, 0.375rem);
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--spacing, 0.25rem) * 2);
+  text-decoration-line: none;
+  white-space: nowrap;
+  font-size: var(--btn-size);
+  line-height: var(--btn-size);
+  padding-block: calc((var(--btn-size) - (var(--spacing, 0.25rem) / 2)) / 2);
+  padding-inline: calc((var(--btn-size) - (var(--spacing, 0.25rem) / 2)) / 2 + var(--spacing, 0.25rem));
+  transition-property: color, background-color, border-color, filter, opacity;
+  transition-duration: var(--default-transition-duration, 150ms);
+  transition-timing-function: var(--default-transition-timing-function, ease);
+
+  & > :where(svg) {
+    width: var(--btn-size);
+    height: var(--btn-size);
+  }
+
+  @variant not-disabled {
+    @variant hover {
+      filter: brightness(1.25);
+      @variant dark {
+        filter: brightness(0.75);
+      }
+    }
+  }
+}
+
+@utility btn-icon {
+  --btn-size: var(--text-base, 1rem);
+  border-radius: var(--radius-base, 0.375rem);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration-line: none;
+  font-size: var(--btn-size);
+  line-height: var(--btn-size);
+  width: calc(var(--btn-size) * 2 - (var(--spacing, 0.25rem) / 2));
+  height: calc(var(--btn-size) * 2 - (var(--spacing, 0.25rem) / 2));
+  padding: calc((var(--btn-size) - (var(--spacing, 0.25rem) / 2)) / 2);
+
+  & > :where(svg) {
+    width: var(--btn-size);
+    height: var(--btn-size);
+  }
+}
+
+@utility btn-group {
+  border-radius: var(--radius-container, 0.75rem);
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--spacing, 0.25rem) * 2);
+  padding: calc(var(--spacing, 0.25rem) * 2);
+  overflow: hidden;
+}
+
+@utility btn-xs { --btn-size: var(--text-xs, 0.75rem); }
+@utility btn-sm { --btn-size: var(--text-sm, 0.875rem); }
+@utility btn-base { --btn-size: var(--text-base, 1rem); }
+@utility btn-lg { --btn-size: var(--text-lg, 1.125rem); }
+@utility btn-xl { --btn-size: var(--text-xl, 1.25rem); }
+@utility btn-icon-xs { --btn-size: var(--text-xs, 0.75rem); }
+@utility btn-icon-sm { --btn-size: var(--text-sm, 0.875rem); }
+@utility btn-icon-base { --btn-size: var(--text-base, 1rem); }
+@utility btn-icon-lg { --btn-size: var(--text-lg, 1.125rem); }
+@utility btn-icon-xl { --btn-size: var(--text-xl, 1.25rem); }
+
+/* Skeleton-compatible presets backed by KEM theme pairs. */
+@utility preset-filled {
+  background-color: var(--color-surface-950-50);
+  color: var(--color-surface-50-950);
+}
+@utility preset-filled-brand {
+  background-color: light-dark(var(--color-brand-light), var(--color-brand-dark));
+  color: light-dark(var(--color-brand-contrast-light), var(--color-brand-contrast-dark));
+}
+@utility preset-tonal-brand {
+  background-color: color-mix(
+    in oklab,
+    light-dark(var(--color-brand-light), var(--color-brand-dark)) 25%,
+    transparent
+  );
+  color: var(--color-surface-950-50);
+}
+@utility preset-outlined-brand {
+  border-width: 1px;
+  border-color: light-dark(var(--color-brand-light), var(--color-brand-dark));
+}
+@utility preset-tonal {
+  background-color: color-mix(in oklab, var(--color-surface-950-50) 10%, transparent);
+  color: var(--color-surface-950-50);
+}
+@utility preset-outlined {
+  border-width: 1px;
+  border-color: var(--color-surface-950-50);
+}
+@utility preset-filled-primary-500 {
+  background-color: var(--color-primary-500);
+  color: var(--color-primary-contrast-500);
+}
+@utility preset-tonal-primary {
+  background-color: var(--color-primary-50-950);
+  color: var(--color-primary-950-50);
+}
+@utility preset-outlined-primary-500 {
+  border-width: 1px;
+  border-color: var(--color-primary-500);
+}
+@utility preset-filled-surface-500 {
+  background-color: var(--color-surface-500);
+  color: var(--color-surface-contrast-500);
+}
+@utility preset-tonal-surface {
+  background-color: var(--color-surface-50-950);
+  color: var(--color-surface-950-50);
+}
+@utility preset-outlined-surface-500 {
+  border-width: 1px;
+  border-color: var(--color-surface-500);
+}
+
+/* Cover artwork fallback shared by the library table, album grid and footer. */
+@utility cover-tone {
+  &[data-tone='0'] {
+    background-image: linear-gradient(135deg, var(--color-primary-400), var(--color-primary-700));
+  }
+
+  &[data-tone='1'] {
+    background-image: linear-gradient(135deg, var(--color-secondary-400), var(--color-secondary-700));
+  }
+
+  &[data-tone='2'] {
+    background-image: linear-gradient(135deg, var(--color-tertiary-400), var(--color-tertiary-700));
+  }
+}
+
+/* Toned status notices shared by the library table and the directory dialog. */
+@utility notice-tone {
+  border: 1px solid light-dark(var(--color-surface-200), var(--color-surface-700));
+
+  &[data-tone='success'] {
+    border-color: color-mix(in srgb, var(--color-primary-500) 38%, transparent);
+    background: color-mix(in srgb, var(--color-primary-500) 10%, transparent);
+    color: light-dark(var(--color-primary-700), var(--color-primary-300));
+  }
+
+  &[data-tone='info'] {
+    background: light-dark(var(--color-surface-100), var(--color-surface-800));
+    color: var(--muted);
+  }
+
+  &[data-tone='error'] {
+    border-color: color-mix(in srgb, var(--color-error-500) 42%, transparent);
+    background: color-mix(in srgb, var(--color-error-500) 10%, transparent);
+    color: light-dark(var(--color-error-700), var(--color-error-300));
+  }
+}

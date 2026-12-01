@@ -100,29 +100,31 @@ test('reads the effective fade setting from the plugin Host snapshot', async () 
 
 test('bundles segmented control styles for the offline renderer', async () => {
   const code = (await Promise.all((await listClientFiles(root)).map((file) => readFile(new URL(file), 'utf8')))).join('\n');
-  assert.match(code, /\.view-switch\s+\[data-part=["']?control/);
-  assert.match(code, /\.view-switch\s+\[data-part=["']?indicator/);
+  assert.match(code, /view-switch gap-1 p-1 rounded-xl/);
+  assert.match(code, /transition-\[top,left,width,height\] duration-180/);
   assert.match(code, /\.view-switch\s+\[data-part=["']?item-text/);
 });
 
 test('keeps current track highlighting reactive in both library views', async () => {
   const playerPage = await readFile(new URL('../src/PlayerMain.svelte', import.meta.url), 'utf8');
-  const playlistView = await readFile(new URL('../src/PlaylistView.svelte', import.meta.url), 'utf8');
+  const libraryView = await readFile(new URL('../src/LibraryView.svelte', import.meta.url), 'utf8');
   const albumsPage = await readFile(new URL('../src/AlbumsView.svelte', import.meta.url), 'utf8');
 
-  // The playlist moved into its own component; the page only wires props through.
-  assert.ok(playerPage.includes('<PlaylistView'));
+  // The library table lives in its own component; the page only wires props.
+  assert.ok(playerPage.includes('<LibraryView'));
   assert.ok(playerPage.includes('tracks={$player.tracks}'));
-  assert.ok(playerPage.includes('current={$player.current}'));
+  assert.ok(playerPage.includes('current={libraryCurrent}'));
   assert.ok(playerPage.includes('playing={$player.playing}'));
   assert.ok(playerPage.includes('{searchQuery}'));
+  assert.ok(playerPage.includes("value='library'"));
+  assert.ok(playerPage.includes('音乐库'));
   assert.ok(!playerPage.includes('<table'), 'no table markup is left in the page');
 
-  assert.match(playlistView, /let currentTrackId = \$derived\(tracks\[current\]\?\.id/);
-  assert.ok(playlistView.includes('<PlayingIndicator {playing} />'));
-  assert.ok(playlistView.includes('class:current={isCurrent}'));
-  assert.match(playlistView, /\.data-row\.current\s*\{[^}]*background-color:/s);
-  assert.doesNotMatch(playlistView, /\$player/, 'the view must read the store through props only');
+  assert.match(libraryView, /let currentTrackId = \$derived\(tracks\[current\]\?\.id/);
+  assert.ok(libraryView.includes('<PlayingIndicator {playing} />'));
+  assert.ok(libraryView.includes('class:current={isCurrent}'));
+  assert.match(libraryView, /\.data-row\.current\s*\{[^}]*background-color:/s);
+  assert.doesNotMatch(libraryView, /\$player/, 'the view must read the store through props only');
 
   assert.ok(albumsPage.includes('{const currentTrack = $derived(index === current)}'));
   assert.ok(albumsPage.includes('{ current: currentTrack }]'));
@@ -133,17 +135,48 @@ test('keeps current track highlighting reactive in both library views', async ()
 test('the page hands search to the extracted components', async () => {
   const playerPage = await readFile(new URL('../src/PlayerMain.svelte', import.meta.url), 'utf8');
 
-  assert.ok(playerPage.includes("import PlaylistSearch from './PlaylistSearch.svelte'"));
-  assert.match(playerPage, /<PlaylistSearch[\s\S]*?onValueChange=/);
-  assert.doesNotMatch(playerPage, /searchTracks|toLowerCase\(\)/, 'filtering belongs to PlaylistView');
+  assert.ok(playerPage.includes("import LibrarySearch from './LibrarySearch.svelte'"));
+  assert.match(playerPage, /<LibrarySearch[\s\S]*?onValueChange=/);
+  assert.doesNotMatch(playerPage, /searchTracks|toLowerCase\(\)/, 'filtering belongs to LibraryView');
 });
 
-test('inherits the host theme without injecting global Skeleton tokens', async () => {
+test('the footer exposes the play queue through a Popover', async () => {
+  const footer = await readFile(new URL('../src/PlayerFooter.svelte', import.meta.url), 'utf8');
+  const popover = await readFile(new URL('../src/PlaylistPopover.svelte', import.meta.url), 'utf8');
+
+  assert.ok(footer.includes('<div class="extras">'));
+  assert.ok(footer.includes('<PlaylistPopover />'));
+  assert.ok(popover.includes("import { Popover } from 'bits-ui'"));
+  assert.ok(popover.includes('<Popover.Root bind:open>'));
+  assert.ok(popover.includes('<Popover.Content'));
+  assert.ok(popover.includes('aria-label="播放列表"'));
+  assert.ok(popover.includes('service.playQueueAt(index)'));
+  assert.ok(popover.includes('service.queue.moveByIndex(index, index - 1)'));
+  assert.ok(popover.includes('service.queue.removeAt(index)'));
+  assert.ok(popover.includes('data-testid="queue-empty"'));
+});
+
+test('bundles the unified style entry with Tailwind, Skeleton, and the rem theme', async () => {
+  const client = await readFile(new URL('../src/client.ts', import.meta.url), 'utf8');
+  const indexCss = await readFile(new URL('../src/index.css', import.meta.url), 'utf8');
+  const tailwindCss = await readFile(new URL('../src/tailwind.css', import.meta.url), 'utf8');
+
+  assert.ok(client.includes("from './index.css?inline'"));
+  assert.ok(indexCss.includes('@import "./tailwind.css"'));
+  assert.ok(indexCss.includes('@import "./themes/rem.css"'));
+  assert.ok(indexCss.includes("@import '@skeletonlabs/skeleton'"));
+  assert.ok(indexCss.includes("@import '@skeletonlabs/skeleton-svelte'"));
+  assert.ok(indexCss.includes("@import '@skeletonlabs/skeleton/themes/cerberus'"));
+  assert.ok(tailwindCss.includes("@import 'tailwindcss'"));
+
+  let foundTokens = false;
   for (const file of await listClientFiles(root)) {
     const code = await readFile(new URL(file), 'utf8');
-    assert.doesNotMatch(code, /--color-primary-50\s*:/);
-    assert.doesNotMatch(code, /--color-root-bg-light\s*:/);
+    if (/--color-primary-50\s*:/.test(code) && /--color-root-bg-light\s*:/.test(code)) {
+      foundTokens = true;
+    }
   }
+  assert.ok(foundTokens, 'Expected Skeleton theme tokens in the client bundle');
 });
 
 async function listClientFiles(dir) {
