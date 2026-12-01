@@ -1,8 +1,5 @@
-import type { JsonValue, PlayerEffectScope, Subscription } from './common.ts';
-import type {
-  ArtworkRef,
-  PlayerTrack,
-} from './player.ts';
+import type { PlayerEffectScope } from './common.ts';
+import type { PlayerTrack } from './player.ts';
 
 /**
  * Opaque, authorized reference to one file in the imported library.
@@ -120,67 +117,3 @@ export interface LyricsService {
     readonly trackId: string;
   }): Promise<LyricsDocument | null>;
 }
-
-export interface TrackMetadataPatch {
-  readonly title?: string;
-  readonly artist?: string;
-  readonly album?: string;
-  readonly duration?: number;
-  readonly trackNumber?: number;
-  readonly discNumber?: number;
-  readonly year?: number;
-  readonly artwork?: ArtworkRef;
-}
-
-export interface MetadataProvider {
-  readonly id: string;
-  readonly priority: number;
-  resolve(input: {
-    readonly track: PlayerTrack;
-    readonly source: TrackSourceHandle;
-  }): Promise<TrackMetadataPatch | null>;
-}
-
-export interface MetadataService {
-  register(provider: MetadataProvider): () => void;
-  get(input: {
-    readonly trackId: string;
-  }): Promise<TrackMetadataPatch>;
-}
-
-export interface DesktopLyricsModel {
-  readonly sessionId: string;
-  readonly track: PlayerTrack | null;
-  readonly state: import('./player.ts').PlaybackState;
-  readonly position: number;
-  readonly duration: number;
-  readonly document: LyricsDocument | null;
-  readonly activeLineIndex: number;
-}
-
-export interface DesktopLyricsApi {
-  open(input: { readonly id: string }): Promise<string>;
-  render(scope: string, model: DesktopLyricsModel): Promise<void>;
-  close(scope: string): Promise<void>;
-}
-
-export interface PluginManifestExtensions {
-  requires?: readonly {
-    id: string;
-    version: string;
-    optional?: boolean;
-  }[];
-  capabilities?: readonly string[];
-  settingsVersion?: number;
-  contributions?: {
-    settings?: readonly import('./settings.ts').SettingDescriptor[];
-    desktopLyrics?: {
-      id: string;
-      title?: string;
-    };
-  };
-}
-
-export type SettingsSubscription = Subscription<
-  Readonly<Record<string, JsonValue>>
->;

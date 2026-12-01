@@ -1,7 +1,9 @@
-import type { RuntimeSnapshot } from '../shared/protocol.ts';
+import type { ClientSnapshot as RuntimeSnapshot } from '@kem/client-api';
+import { SHORTCUT_SIGNAL_KEY } from '../shared/shortcut-signal.ts';
 
 export const fadeSettingKey = 'local-player.fade';
 export const autoPlayOnImportSettingKey = 'local-player.autoPlayOnImport';
+export const shortcutSignalSettingKey = SHORTCUT_SIGNAL_KEY;
 
 /**
  * KEM owns the settings store: the Host persists declared configuration and
@@ -28,4 +30,15 @@ export function readFadeEnabled(snapshot: RuntimeSnapshot | null): boolean {
 
 export function readAutoPlayOnImport(snapshot: RuntimeSnapshot | null): boolean {
   return readBooleanSetting(snapshot, autoPlayOnImportSettingKey, false);
+}
+
+/** Internal host-to-renderer shortcut command; never a user-facing switch. */
+export function readShortcutSignal(snapshot: RuntimeSnapshot | null): string | undefined {
+  try {
+    const value = snapshot?.plugins?.find((plugin) => plugin.id === 'local-player')
+      ?.settings?.[shortcutSignalSettingKey];
+    return typeof value === 'string' ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }

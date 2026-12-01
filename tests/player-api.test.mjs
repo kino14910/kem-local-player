@@ -552,3 +552,23 @@ test('a consumer scope releases its subscription when the scope unloads', async 
   controller.dispose();
   await service.dispose();
 });
+
+
+test('queue edits preserve the selected occurrence and clearing preserves playback progress', async () => {
+  const { service, engines } = createService();
+  const a = makeTrack('a');
+  const b = makeTrack('b');
+  hydrate(service, [a, b]);
+  const { api } = createPlayerApi(service);
+  await api.queue.add({ trackIds: ['a'], position: { kind: 'next' } });
+  await service.playAt(1);
+  await api.queue.move({ trackId: 'a', toIndex: 2 });
+  assert.equal(service.getState().current, 0, 'the second occurrence stays selected when the first moves');
+  await api.seek({ seconds: 25 });
+  await api.queue.clear({ keepCurrent: true });
+  assert.equal((await api.getProgress()).position, 25);
+  assert.equal(engines[0].stopped, 0);
+  await api.queue.remove({ trackIds: ['a'] });
+  assert.equal(engines[0].stopped, 1);
+  await service.dispose();
+});

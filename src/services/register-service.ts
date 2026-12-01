@@ -1,7 +1,7 @@
 /** Host surface needed to publish a service; a real Cordis context matches. */
 export interface ServiceHost {
   provide(name: string, value: unknown): unknown;
-  effect(setup: () => unknown): unknown;
+  effect(setup: () => () => void): unknown;
   get?(name: string, strict?: boolean): unknown;
 }
 
@@ -13,19 +13,24 @@ export interface DisposableService {
 /**
  * Publish `service.api` under `name` on the current Fiber.
  *
- * `provide` is called first and the invalidation effect second: Cordis runs
- * disposers in reverse registration order, so the instance is invalidated
- * before the name disappears from the context. A dependent plugin can never
- * observe a live name backed by a dead instance.
+ * Cordis owns the service name and waits for dependent fibers to unload.
+ * The effect invalidates stale API references when this fiber unloads.
  */
 export function registerService(
   host: ServiceHost,
   name: string,
   service: DisposableService & { readonly api: unknown },
 ): void {
-  if (host.get?.(name, false) !== undefined) {
+  const existing = host.get?.(name, false);
+  if (existing !== undefined) {
+    if (existing !== service.api) service.dispose();
     throw new Error(`Service "${name}" is already provided in this scope; refusing to register twice.`);
   }
-  host.provide(name, service.api);
-  host.effect(() => () => service.dispose());
+  try {
+    host.provide(name, service.api);
+    host.effect(() => () => service.dispose());
+  } catch (error) {
+    service.dispose();
+    throw error;
+  }
 }

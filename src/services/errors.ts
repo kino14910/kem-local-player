@@ -1,4 +1,4 @@
-import type { JsonValue, PluginApiError } from '../../packages/plugin-api/src/index.ts';
+import type { JsonValue, PluginApiError } from '@kem/plugin-api';
 
 export interface ServiceErrorOptions {
   readonly retryable?: boolean;
