@@ -4,11 +4,34 @@
 
 | 贡献 | 位置 | 说明 |
 | --- | --- | --- |
-| 导航页 | `src/PlayerMain.svelte` | 曲库列表、播放控制、进度与音量 |
-| 底栏 | `src/PlayerFooter.svelte` | 常驻主界面底部，切页不中断播放 |
-| 托盘 | `src/client.ts` | 托盘菜单控制播放 |
-| 状态 | `src/player-store.ts` | 每次激活创建独立 store，由该实例的导航页与底栏共同订阅 |
+| 导航页 | `src/client/features/library/PlayerMain.svelte` | 曲库列表、播放控制、进度与音量 |
+| 底栏 | `src/client/features/player/PlayerFooter.svelte` | 常驻主界面底部，切页不中断播放 |
+| 托盘 | `src/index.ts` | 托盘菜单控制播放 |
+| 状态 | `src/client/state/player-store.ts` | 每次激活创建独立 store，由该实例的导航页与底栏共同订阅 |
 | Host 曲库 | `host/index.ts` | SQLite、目录扫描、元数据与设置服务 |
+
+## 源码结构
+
+```text
+src/
+├── index.ts                   # 插件入口：apply(ctx) 装配贡献与服务
+├── client/
+│   ├── index.ts               # 客户端门面：入口只从这里导入
+│   ├── components/ui/         # 跨 Feature 复用的基础组件（Icon、PlayingIndicator）
+│   ├── features/
+│   │   ├── library/           # 曲库页：列表、搜索、专辑、列定义与选择逻辑
+│   │   ├── music-directories/ # 音乐目录管理与拖放导入
+│   │   └── player/            # 底栏传输控制与播放队列弹层
+│   ├── core/                  # 播放内核：PlayerService、WebAudio 引擎、.lrc 配对
+│   ├── services/              # 对外 Cordis 服务与宿主适配（player/lyrics/librarySource/…）
+│   ├── state/                 # 视图作用域：player-store 与 PlayerScope
+│   ├── utils/                 # 无状态工具：时间格式化、宿主设置投影
+│   └── assets/                # index.css、tailwind.css、themes
+└── shared/                    # Host 与 Client 共同编译的协议与纯函数
+```
+
+依赖方向单向向下：`index.ts → features → state → services → core → utils → shared`，
+`shared/` 不依赖任何渲染层模块，Host 与 Client 都能编译它。
 
 ## 旧版窗口播放器
 
@@ -27,33 +50,47 @@ pnpm dev
 
 | 要修改的内容 | 文件 |
 | --- | --- |
-| 导航页 | `src/PlayerMain.svelte` |
-| 底栏 | `src/PlayerFooter.svelte` |
-| 播放状态与曲库 | `src/player-store.ts`、`src/core/player-service.ts` |
+| 导航页 | `src/client/features/library/PlayerMain.svelte` |
+| 底栏 | `src/client/features/player/PlayerFooter.svelte` |
+| 播放状态与曲库 | `src/client/state/player-store.ts`、`src/client/core/player-service.ts` |
 | 歌词解析、同步与 UI | 独立仓库 [kem-local-player-lyrics](https://github.com/kino14910/kem-local-player-lyrics) |
-| 插件标识、市场标题、标签及入口 | `package.json` 的 `kem` 字段 |
-| 贡献注册与桌面能力 | `src/client.ts` |
+| 插件标识、市场标题、标签及入口 | `manifest.json`；设置项在 `config.json` |
+| 贡献注册与桌面能力 | `src/index.ts` |
 | KEM Host 端逻辑 | `host/`；`host.mjs` 转发构建产物 |
 | SQLite Schema 与迁移 | `host/database/` |
 | 目录扫描、元数据与导入服务 | `host/library/` |
 
 ## 构建契约
 
-`pnpm run build` 直接用 Vite 生成原生 ESM。`package.json` 声明：
+`pnpm run build` 直接用 Vite 生成原生 ESM。`package.json` 只保留标准 npm 字段，并用 `kem` 引用两个静态文档：
 
 ```json
 {
+  "files": ["dist/", "host.mjs", "host-dist/", "manifest.json", "config.json"],
+  "kem": {
+    "manifest": "./manifest.json",
+    "configuration": "./config.json"
+  }
+}
+```
+
+`manifest.json` 声明身份与运行时入口：
+
+```json
+{
+  "id": "local-player",
+  "apiVersion": 1,
+  "host": "./host.mjs",
   "client": {
     "root": "./dist",
     "entry": "./client.js",
     "label": "本地播放器"
-  },
-  "host": "./host.mjs"
+  }
 }
 ```
 
-- `kem.category` 使用 KEM 固定分类枚举（本插件为 `media`）；`kem.tags` 是小写 kebab-case 自由标签。二者参与市场搜索（如 `@category:"media" lyrics`），列表默认只展示分类；缺失分类会被迁移为 `other`。
-- `kem.client.root` 相对于 npm 包根目录；`kem.client.entry` 相对于该发布根目录，不包含 `dist/` 前缀。`host.mjs` 相对于包根目录，留在客户端发布根目录之外。
+- `manifest.json` 的 `category` 使用 KEM 固定分类枚举（本插件为 `media`）；`tags` 是小写 kebab-case 自由标签。二者参与市场搜索（如 `@category:"media" lyrics`），列表默认只展示分类；缺失分类会被迁移为 `other`。
+- `manifest.json` 的 `client.root` 相对于 npm 包根目录；`client.entry` 相对于该发布根目录，不包含 `dist/` 前缀。`host` 相对于包根目录，留在客户端发布根目录之外。
 - `host.mjs` 默认导出 `host-dist/host.mjs` 中的 Cordis 插件。Host 使用独立 SSR 构建，通过运行时内置的 `node:sqlite` 访问 SQLite。发布包包含 `host.mjs` 和整个 `host-dist/`。
 - `dist/client.js` 默认导出 Cordis 插件，并通过相对路径静态导入 `./chunks/player-state-<hash>.js`。导航页、底栏与桌面控制共享该 chunk 中的同一个播放器 store。导入或分发时保留整个 `dist/` 目录结构。
 - KEM 提供共享的 Svelte 客户端运行时。本产物实际使用的裸导入是 `svelte`、`svelte/internal/client`、`svelte/internal/disclose-version` 和 `svelte/store`。`svelte/reactivity` 也是宿主支持的入口，但目前没有用到。没有额外的裸导入或插件依赖，因此省略 `requires`。
@@ -72,7 +109,7 @@ pnpm dev
 
 插件激活时把播放器注册为 Cordis 服务 `player`，其他客户端插件用 `inject: ['player']` 取得只读快照、
 `PlaybackClock`、事件订阅以及受能力门控的播放/队列操作；服务随 `local-player` 的 Fiber 一起注册与撤销。
-公开类型在 `packages/plugin-api/src/player.ts`，实现见 `src/services/player-api.ts`，消费者示例见
+公开类型在 `packages/plugin-api/src/player.ts`，实现见 `src/client/services/player-api.ts`，消费者示例见
 `examples/player-consumer/client.ts`。接口、时钟语义、事件与生命周期见
 [`docs/player-api.md`](./docs/player-api.md)。
 
@@ -88,7 +125,7 @@ pnpm dev
 ## 独立歌词插件
 
 歌词插件已拆分为独立仓库 [kem-local-player-lyrics](https://github.com/kino14910/kem-local-player-lyrics)
-（`kem.id: local-lyrics`），负责 LRC / SYLT / USLT 解析、歌词同步、滚动高亮、底栏歌词和桌面 Caption。
+（`manifest.json` 的 `id: local-lyrics`），负责 LRC / SYLT / USLT 解析、歌词同步、滚动高亮、底栏歌词和桌面 Caption。
 它通过公开 `player`、`lyrics`、`librarySource` 服务通信，并随播放器依赖一起加载与卸载；
 本仓库不再包含任何歌词解析代码或歌词插件源码。构建、安装、来源优先级和边界见该仓库的
 [`docs/local-lyrics.md`](https://github.com/kino14910/kem-local-player-lyrics/blob/main/docs/local-lyrics.md)。
@@ -134,8 +171,8 @@ pnpm run build   # 只构建
 
 ## 创建和发布插件
 
-1. 在 `package.json` 中设置 npm 包名、版本、作者和描述。将 `kem.id` 换成自己的唯一标识，以小写字母开头，可含小写字母、数字和连字符，最长 64 个字符。更新 `kem.title`、`kem.description`、`kem.client.label` 以及 `kem.category` / `kem.tags`（分类只能取 KEM 已定义的值）。
-2. 运行 `pnpm pack` 或 `npm pack`。`prepack` 会重新构建；`.tgz` 包含整个 `dist/`（入口及分块）、独立的 `host.mjs`、整个 `host-dist/`（入口及分块）、`package.json` 和 README。不包含源码、测试或旧版播放器。可用 `tar -tf kem-local-player-<version>.tgz` 检查包内路径。
+1. 在 `package.json` 中设置 npm 包名、版本、作者和描述。将 `manifest.json` 的 `id` 换成自己的唯一标识，以小写字母开头，可含小写字母、数字和连字符，最长 64 个字符。更新 `manifest.json` 的 `title`、`description`、`client.label` 以及 `category` / `tags`（分类只能取 KEM 已定义的值）；设置项写入 `config.json`。
+2. 运行 `pnpm pack` 或 `npm pack`。`prepack` 会重新构建；`.tgz` 包含整个 `dist/`（入口及分块）、独立的 `host.mjs`、整个 `host-dist/`（入口及分块）、`manifest.json`、`config.json`、`package.json` 和 README。不包含源码、测试或旧版播放器。可用 `tar -tf kem-local-player-<version>.tgz` 检查包内路径。
 3. 准备发布时，移除 `private: true`，将包发布到目标 npm registry，再将对应包名和版本加入 KEM 市场索引。
 
-`kem.client.entry` 使用相对于 `kem.client.root` 的 `./` 路径。KEM 从该客户端发布根目录加载 ESM 模块图，而不是读取单文件并求值。
+`manifest.json` 的 `client.entry` 使用相对于 `client.root` 的 `./` 路径。KEM 从该客户端发布根目录加载 ESM 模块图，而不是读取单文件并求值。
