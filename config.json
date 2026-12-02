@@ -1,0 +1,28 @@
+{
+	"local-player.fade": {
+		"type": "boolean",
+		"default": true,
+		"title": "淡入淡出",
+		"description": "切歌、暂停与继续播放时平滑过渡音量"
+	},
+	"local-player.autoPlayOnImport": {
+		"type": "boolean",
+		"default": false,
+		"title": "导入后自动播放",
+		"description": "导入音乐目录后是否自动开始播放"
+	},
+	"local-player.shortcutSignal": {
+		"type": "string",
+		"default": "",
+		"clientControlled": true,
+		"title": "播放快捷键指令",
+		"description": "由上一首/下一首快捷键写入的内部同步值，请勿手动修改"
+	},
+	"local-player.librarySync": {
+		"type": "string",
+		"default": "",
+		"clientControlled": true,
+		"title": "曲库同步指令",
+		"description": "客户端删除本地文件后写入的内部同步值，请勿手动修改"
+	}
+}

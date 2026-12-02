@@ -1,13 +1,13 @@
 # Lyrics API 与歌词服务基础设施（第二阶段）
 
 `local-player` 在激活时注册三个 Cordis 服务。歌词插件只依赖公开类型，不导入
-`src/core`、`src/player-store.ts` 或 Svelte Store：
+`src/client/core`、`src/client/state/player-store.ts` 或 Svelte Store：
 
 | 服务 | 类型 | 实现 |
 | --- | --- | --- |
-| `player` | `PlayerApi` | `src/services/player-api.ts` |
-| `lyrics` | `LyricsService` | `src/services/lyrics-service.ts` |
-| `librarySource` | `LibrarySourceApi` | `src/services/library-source-api.ts` |
+| `player` | `PlayerApi` | `src/client/services/player-api.ts` |
+| `lyrics` | `LyricsService` | `src/client/services/lyrics-service.ts` |
+| `librarySource` | `LibrarySourceApi` | `src/client/services/library-source-api.ts` |
 
 公共契约：`packages/plugin-api/src/providers.ts`、`player.ts`、`common.ts`。
 消费者示例：`examples/lyrics-consumer/client.ts`。
@@ -15,7 +15,7 @@
 ## 1. 注册与生命周期
 
 ```ts
-// src/client.ts（节选）
+// src/index.ts（节选）
 const service = new PlayerService();
 ctx.effect(() => () => service.dispose());
 const playerApi = createPlayerApi(service);
@@ -204,19 +204,29 @@ LRC 只在消费者侧解析：`local-player` 不读取、不解析 sidecar 内�
 
 ## 7. 消费者插件
 
-真实 KEM manifest 里依赖写在 `kem.client.requires`（字符串 id 数组）：
+真实 KEM 插件把依赖写在 `manifest.json` 的 `client.requires`（字符串 id 数组），
+`package.json` 只保留 npm 字段并用 `kem` 指向静态文档：
 
 ```json
 {
   "kem": {
-    "id": "local-lyrics",
-    "apiVersion": 1,
-    "client": {
-      "root": "./dist",
-      "entry": "./client.js",
-      "label": "桌面歌词",
-      "requires": ["local-player"]
-    }
+    "manifest": "./manifest.json",
+    "configuration": "./config.json"
+  }
+}
+```
+
+```json
+{
+  "id": "local-lyrics",
+  "apiVersion": 1,
+  "host": "./host.mjs",
+  "category": "media",
+  "client": {
+    "root": "./dist",
+    "entry": "./client.js",
+    "label": "桌面歌词",
+    "requires": ["local-player"]
   }
 }
 ```

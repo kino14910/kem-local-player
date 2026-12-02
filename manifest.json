@@ -1,0 +1,14 @@
+{
+	"id": "local-player",
+	"apiVersion": 1,
+	"host": "./host.mjs",
+	"title": "本地播放器",
+	"description": "本地音频播放器、曲库与播放队列",
+	"category": "media",
+	"tags": ["music", "audio", "player"],
+	"client": {
+		"root": "./dist",
+		"entry": "./client.js",
+		"label": "本地播放器"
+	}
+}
