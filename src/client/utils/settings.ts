@@ -1,5 +1,5 @@
 import type { ClientSnapshot as RuntimeSnapshot } from '@kem/client-api';
-import { SHORTCUT_SIGNAL_KEY } from '../shared/shortcut-signal.ts';
+import { SHORTCUT_SIGNAL_KEY } from '../../shared/shortcut-signal.ts';
 
 export const fadeSettingKey = 'local-player.fade';
 export const autoPlayOnImportSettingKey = 'local-player.autoPlayOnImport';

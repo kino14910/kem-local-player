@@ -1,4 +1,4 @@
-import type { Track } from './player-store.ts';
+import type { Track } from '../../state/player-store.ts';
 
 export type PlaylistColumnId =
   | 'select'
@@ -126,4 +126,4 @@ export function moveColumnId(
   return next;
 }
 
-export { formatDuration } from './format-time.ts';
+export { formatDuration } from '../../utils/format-time.ts';

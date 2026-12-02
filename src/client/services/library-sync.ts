@@ -3,7 +3,7 @@ import {
   LIBRARY_SYNC_KEY,
   batchLibrarySyncPaths,
   formatLibrarySync,
-} from '../shared/library-sync.ts';
+} from '../../shared/library-sync.ts';
 
 export interface LibrarySyncRuntime {
   /** Mirrors removed absolute paths into the Host SQLite library. */

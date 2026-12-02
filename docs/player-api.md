@@ -1,18 +1,18 @@
 # Local Player API（第一阶段）
 
 `local-player` 在激活时把播放器能力注册为 Cordis 服务 `player`。其他客户端插件通过
-`inject: ['player']` 取得类型安全的公开接口，不需要、也不允许导入 `src/core`、
-`src/player-store.ts` 或 Svelte Store。
+`inject: ['player']` 取得类型安全的公开接口，不需要、也不允许导入 `src/client/core`、
+`src/client/state/player-store.ts` 或 Svelte Store。
 
 - 公共契约：`packages/plugin-api/src/player.ts`、`providers.ts`
-- 运行时实现：`src/services/player-api.ts`（门面 + 注册）、`src/core/player-service.ts`（播放内核）
-- 注册位置：`src/client.ts` 的 `apply(ctx)`
+- 运行时实现：`src/client/services/player-api.ts`（门面 + 注册）、`src/client/core/player-service.ts`（播放内核）
+- 注册位置：`src/index.ts` 的 `apply(ctx)`
 - 消费者示例：`examples/player-consumer/client.ts`
 
 ## 1. 注册与生命周期
 
 ```ts
-// src/client.ts（节选）
+// src/index.ts（节选）
 const service = new PlayerService();
 ctx.effect(() => () => service.dispose());
 registerPlayerApi(ctx, createPlayerApi(service));
@@ -84,7 +84,7 @@ interface PlayerApi {
 | 未知事件类型 | `subscribe` 同步抛 `INVALID_ARGUMENT` |
 | API 已卸载 | reject `PLUGIN_INACTIVE` |
 
-错误统一为 `PlayerApiError`（`src/services/player-api.ts`），`code` 取自 `PluginApiError['code']`。
+错误统一为 `PlayerApiError`（`src/client/services/player-api.ts`），`code` 取自 `PluginApiError['code']`。
 消费者不需要（也不能）导入这个类：按 `error.code` 分支即可。
 
 ### 队列语义
@@ -172,7 +172,7 @@ interface PlayerCapabilities {
 ## 7. 消费者插件示例
 
 完整可运行代码见 `examples/player-consumer/client.ts`。它只导入类型文件本身，不导入
-`src/core` 或 `src/player-store.ts`：
+`src/client/core` 或 `src/client/state/player-store.ts`：
 
 ```ts
 import type {
@@ -229,7 +229,7 @@ declare module '@deepseek-ai/cordis' {
 }
 ```
 
-`src/client.ts` 不这么做，是为了让插件 bundle 不依赖 `@deepseek-ai/cordis` 的类型路径；
+`src/index.ts` 不这么做，是为了让插件 bundle 不依赖 `@deepseek-ai/cordis` 的类型路径；
 `@deepseek-ai/cordis` 只是本仓库的 devDependency，用于集成测试，不进入 `dist/`。
 
 ## 8. 测试

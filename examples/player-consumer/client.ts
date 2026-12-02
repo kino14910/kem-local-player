@@ -2,7 +2,7 @@
  * Reference consumer plugin for the Local Player API (Phase 1).
  *
  * It is intentionally dependency-free: only public types from
- * `@kem/plugin-api` are imported, never `src/core` or `src/player-store.ts`.
+ * `@kem/plugin-api` are imported, never `src/client/core` or `src/client/state/player-store.ts`.
  * Copy this file into a real plugin and keep `inject: ['player']`.
  */
 import type {

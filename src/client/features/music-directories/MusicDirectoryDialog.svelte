@@ -2,9 +2,9 @@
   import { onDestroy } from 'svelte';
   import { Dialog } from 'bits-ui';
   import { FileUpload } from '@skeletonlabs/skeleton-svelte';
-  import Icon from './Icon.svelte';
+  import Icon from '../../components/ui/Icon.svelte';
   import { collectDroppedFolders, type DirectoryDrop } from './music-directory-drop.ts';
-  import type { DirectoryImportResult, MusicDirectory } from './player-store.ts';
+  import type { DirectoryImportResult, MusicDirectory } from '../../state/player-store.ts';
 
   let {
     open = $bindable(false),

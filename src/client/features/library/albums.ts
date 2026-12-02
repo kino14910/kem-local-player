@@ -1,4 +1,4 @@
-import type { Track } from './player-store.ts';
+import type { Track } from '../../state/player-store.ts';
 
 export interface AlbumTrack {
   track: Track;

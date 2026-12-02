@@ -1,6 +1,6 @@
 import { parseBlob, selectCover } from 'music-metadata';
-import { WebAudioEngine } from '../audio/engine.ts';
-import type { AudioEngine } from '../audio/types.ts';
+import { WebAudioEngine } from './audio/engine.ts';
+import type { AudioEngine } from './audio/types.ts';
 import { findSidecar, indexSidecars } from './sidecar.ts';
 import type {
   PlayerCapabilities,

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from './Icon.svelte';
+  import Icon from '../../components/ui/Icon.svelte';
 
   interface Props {
     /** 当前搜索值。传入时组件为受控模式，需配合 onValueChange 使用。 */

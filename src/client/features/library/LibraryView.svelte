@@ -10,9 +10,9 @@
     addSortBy,
     addVirtualScroll,
   } from '@humanspeak/svelte-headless-table/plugins';
-  import Icon from './Icon.svelte';
-  import PlayingIndicator from './PlayingIndicator.svelte';
-  import type { Track } from './player-store.ts';
+  import Icon from '../../components/ui/Icon.svelte';
+  import PlayingIndicator from '../../components/ui/PlayingIndicator.svelte';
+  import type { Track } from '../../state/player-store.ts';
   import {
     COLUMN_META,
     DEFAULT_COLUMN_ORDER,

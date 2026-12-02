@@ -1,7 +1,7 @@
 import {
   parsePlayerShortcutSignal,
   type PlayerShortcutAction,
-} from '../shared/shortcut-signal.ts';
+} from '../../shared/shortcut-signal.ts';
 
 /** Player surface needed to replay shortcut signals. */
 export interface ShortcutSignalPlayer {

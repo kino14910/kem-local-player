@@ -2,10 +2,10 @@
   import { ScrollArea } from 'bits-ui';
   import type { Album } from './albums.ts';
   import { groupAlbums } from './albums.ts';
-  import type { Track } from './player-store.ts';
-  import { formatDuration } from './format-time.ts';
-  import Icon from './Icon.svelte';
-  import PlayingIndicator from './PlayingIndicator.svelte';
+  import type { Track } from '../../state/player-store.ts';
+  import { formatDuration } from '../../utils/format-time.ts';
+  import Icon from '../../components/ui/Icon.svelte';
+  import PlayingIndicator from '../../components/ui/PlayingIndicator.svelte';
 
   let {
     tracks,

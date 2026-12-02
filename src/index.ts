@@ -1,28 +1,30 @@
 import type { ClientServices, ClientSnapshot } from '@kem/client-api';
 import type { Component } from 'svelte';
-import Icon from './Icon.svelte';
-import PlayerMain from './PlayerMain.svelte';
-import PlayerFooter from './PlayerFooter.svelte';
-import PlayerScope from './PlayerScope.svelte';
-import { PlayerService } from './core/player-service.ts';
-import { createPlayerStore, type PlayerViewScope } from './player-store.ts';
-import { createPlayerApi, registerPlayerApi } from './services/player-api.ts';
-import { createDesktopMediaSession } from './services/desktop-media.ts';
-import { createLyricsService, registerLyricsService } from './services/lyrics-service.ts';
 import {
-  createLibrarySourceApi,
-  registerLibrarySourceService,
-} from './services/library-source-api.ts';
-import {
+  createDesktopMediaSession,
   createFooterActions,
+  createLibrarySourceApi,
+  createLibrarySync,
+  createLyricsService,
+  createPlayerApi,
+  createPlayerStore,
+  createShortcutSignal,
+  createTrackFiles,
   FOOTER_ACTIONS_SERVICE_NAME,
-} from './services/footer-actions.ts';
-import { createLibrarySync } from './services/library-sync.ts';
-import { registerService, type ServiceHost } from './services/register-service.ts';
-import { createShortcutSignal } from './services/shortcut-signal.ts';
-import { createTrackFiles } from './services/track-files.ts';
-import { readShortcutSignal } from './sdk/settings.ts';
-import styles from './index.css?inline';
+  Icon,
+  PlayerFooter,
+  PlayerMain,
+  PlayerScope,
+  PlayerService,
+  readShortcutSignal,
+  registerLibrarySourceService,
+  registerLyricsService,
+  registerPlayerApi,
+  registerService,
+  type PlayerViewScope,
+  type ServiceHost,
+} from './client';
+import styles from './client/assets/index.css?inline';
 
 interface ClientContext
   extends Pick<

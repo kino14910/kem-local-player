@@ -3,7 +3,7 @@
  *
  * It registers an `.lrc` provider, resolves lyrics through `LyricsService` and
  * reads authorized sources through `LibrarySourceApi`. Only public types from
- * `packages/plugin-api` are imported — never `src/core` or `src/player-store.ts`.
+ * `packages/plugin-api` are imported — never `src/client/core` or `src/client/state/player-store.ts`.
  */
 import type {
   LibrarySourceApi,

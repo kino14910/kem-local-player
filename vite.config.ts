@@ -51,7 +51,7 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     lib: {
-      entry: 'src/client.ts',
+      entry: 'src/index.ts',
       formats: ['es'],
       fileName: () => 'client.js',
     },
@@ -62,7 +62,7 @@ export default defineConfig({
         chunkFileNames: 'chunks/[name]-[hash].js',
         codeSplitting: {
           // Both UI contributions and the desktop integration share this module instance.
-          groups: [{ name: 'player-state', test: /[\\/]src[\\/]player-store\.ts$/ }],
+          groups: [{ name: 'player-state', test: /[\\/]state[\\/]player-store\.ts$/ }],
         },
       },
     },

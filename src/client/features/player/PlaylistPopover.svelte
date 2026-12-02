@@ -1,9 +1,9 @@
 <script lang="ts">
   import { Popover } from 'bits-ui';
-  import { formatClock } from './format-time.ts';
-  import Icon from './Icon.svelte';
-  import PlayingIndicator from './PlayingIndicator.svelte';
-  import { getPlayerScope } from './player-store.ts';
+  import { formatClock } from '../../utils/format-time.ts';
+  import Icon from '../../components/ui/Icon.svelte';
+  import PlayingIndicator from '../../components/ui/PlayingIndicator.svelte';
+  import { getPlayerScope } from '../../state/player-store.ts';
 
   const { player, service } = getPlayerScope();
 

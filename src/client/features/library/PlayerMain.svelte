@@ -4,9 +4,9 @@
   import AlbumsView from './AlbumsView.svelte';
   import LibrarySearch from './LibrarySearch.svelte';
   import LibraryView from './LibraryView.svelte';
-  import MusicDirectoryDialog from './MusicDirectoryDialog.svelte';
-  import { getPlayerScope } from './player-store.ts';
-  import Icon from './Icon.svelte';
+  import MusicDirectoryDialog from '../music-directories/MusicDirectoryDialog.svelte';
+  import { getPlayerScope } from '../../state/player-store.ts';
+  import Icon from '../../components/ui/Icon.svelte';
   import type { DeleteTracksResult } from './playlist-actions.ts';
 
   const { player, service, trackFiles, librarySync } = getPlayerScope();

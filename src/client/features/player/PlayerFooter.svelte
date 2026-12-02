@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { getPlayerScope } from './player-store.ts';
-  import { readAutoPlayOnImport, readFadeEnabled } from './sdk/settings.ts';
+  import { getPlayerScope } from '../../state/player-store.ts';
+  import { readAutoPlayOnImport, readFadeEnabled } from '../../utils/settings.ts';
   import type { ClientSnapshot as RuntimeSnapshot } from '@kem/client-api';
-  import { formatClock } from './format-time.ts';
-  import Icon from './Icon.svelte';
+  import { formatClock } from '../../utils/format-time.ts';
+  import Icon from '../../components/ui/Icon.svelte';
   import PlaylistPopover from './PlaylistPopover.svelte';
   import type { FooterAction } from '@kem/plugin-api';
 

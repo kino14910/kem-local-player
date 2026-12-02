@@ -3,7 +3,7 @@ import type {
   DesktopFileActionResult,
   DesktopFileErrorCode,
 } from '@kem/client-api';
-import type { Track } from '../player-store.ts';
+import type { Track } from '../core/player-service.ts';
 
 export type TrackFileFailureCode =
   | 'UNAVAILABLE'
