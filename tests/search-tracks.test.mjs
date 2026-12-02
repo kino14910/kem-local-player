@@ -5,7 +5,7 @@ import {
   searchQueryTokens,
   searchTrackMatches,
   searchTracks,
-} from '../src/search-tracks.ts';
+} from '../src/client/features/library/search-tracks.ts';
 
 function track(title, options = {}) {
   return {

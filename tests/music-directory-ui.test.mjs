@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 
-const dialogUrl = new URL('../src/MusicDirectoryDialog.svelte', import.meta.url);
-const playerUrl = new URL('../src/PlayerMain.svelte', import.meta.url);
+const dialogUrl = new URL('../src/client/features/music-directories/MusicDirectoryDialog.svelte', import.meta.url);
+const playerUrl = new URL('../src/client/features/library/PlayerMain.svelte', import.meta.url);
 
 test('the directory dialog uses the Bits UI composition API only', async () => {
   const source = await readFile(dialogUrl, 'utf8');
@@ -72,7 +72,7 @@ test('the dialog accepts dropped folders through the shared import path', async 
 test('PlayerMain delegates directory management to the dialog', async () => {
   const source = await readFile(playerUrl, 'utf8');
 
-  assert.match(source, /import MusicDirectoryDialog from '\.\/MusicDirectoryDialog\.svelte'/);
+  assert.match(source, /import MusicDirectoryDialog from '\.\.\/music-directories\/MusicDirectoryDialog\.svelte'/);
   assert.match(source, /<MusicDirectoryDialog[\s\S]*?directories=\{\$player\.musicDirectories\}/);
   assert.match(source, /onAddDirectory=\{\(files\) => service\.addMusicDirectory\(files\)\}/);
   assert.match(source, /onRemoveDirectory=\{\(id\) => service\.removeMusicDirectory\(id\)\}/);

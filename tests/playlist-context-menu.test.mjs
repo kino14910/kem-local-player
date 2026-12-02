@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
-const libraryUrl = new URL('../src/LibraryView.svelte', import.meta.url);
-const playerUrl = new URL('../src/PlayerMain.svelte', import.meta.url);
+const libraryUrl = new URL('../src/client/features/library/LibraryView.svelte', import.meta.url);
+const playerUrl = new URL('../src/client/features/library/PlayerMain.svelte', import.meta.url);
 
 test('the row context menu targets the clicked row and confirms deletion', async () => {
   const source = await readFile(libraryUrl, 'utf8');

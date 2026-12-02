@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
-import { createPlayerApi, registerPlayerApi } from '../src/services/player-api.ts';
-import { createLyricsService, registerLyricsService } from '../src/services/lyrics-service.ts';
+import { createPlayerApi, registerPlayerApi } from '../src/client/services/player-api.ts';
+import { createLyricsService, registerLyricsService } from '../src/client/services/lyrics-service.ts';
 import {
   createLibrarySourceApi,
   registerLibrarySourceService,
-} from '../src/services/library-source-api.ts';
+} from '../src/client/services/library-source-api.ts';
 import { createService, hydrate, makeTrack } from './player-fixture.mjs';
 import lyricsConsumer from '../examples/lyrics-consumer/client.ts';
 

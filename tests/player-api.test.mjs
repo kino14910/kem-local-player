@@ -6,7 +6,7 @@ import {
   PlayerApiError,
   createPlayerApi,
   registerPlayerApi,
-} from '../src/services/player-api.ts';
+} from '../src/client/services/player-api.ts';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 

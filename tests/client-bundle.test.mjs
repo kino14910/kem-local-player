@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readdir, readFile } from 'node:fs/promises';
 import { parseSync } from 'vite';
-import manifest from '../package.json' with { type: 'json' };
+import pkg from '../package.json' with { type: 'json' };
+import manifest from '../manifest.json' with { type: 'json' };
+import configuration from '../config.json' with { type: 'json' };
 
 const sharedModules = new Set([
   'svelte',
@@ -11,12 +13,12 @@ const sharedModules = new Set([
   'svelte/store',
   'svelte/reactivity',
 ]);
-const root = new URL(`../${manifest.kem.client.root}/`, import.meta.url);
-const entry = new URL(manifest.kem.client.entry, root);
+const root = new URL(`../${manifest.client.root}/`, import.meta.url);
+const entry = new URL(manifest.client.entry, root);
 
 test('keeps bundled build dependencies out of offline runtime installation', () => {
-  assert.deepEqual(manifest.dependencies ?? {}, {});
-  assert.equal(manifest.devDependencies['music-metadata'], '^13.0.1');
+  assert.deepEqual(pkg.dependencies ?? {}, {});
+  assert.equal(pkg.devDependencies['music-metadata'], '^13.0.1');
 });
 
 test('declares a valid market category and searchable tags', () => {
@@ -24,10 +26,10 @@ test('declares a valid market category and searchable tags', () => {
     'media', 'productivity', 'development', 'system', 'network',
     'customization', 'integration', 'game', 'other',
   ]);
-  assert.ok(categories.has(manifest.kem.category), `Invalid category: ${manifest.kem.category}`);
-  assert.ok(Array.isArray(manifest.kem.tags) && manifest.kem.tags.length > 0);
-  assert.ok(manifest.kem.tags.length <= 20);
-  for (const tag of manifest.kem.tags) {
+  assert.ok(categories.has(manifest.category), `Invalid category: ${manifest.category}`);
+  assert.ok(Array.isArray(manifest.tags) && manifest.tags.length > 0);
+  assert.ok(manifest.tags.length <= 20);
+  for (const tag of manifest.tags) {
     assert.ok(tag.length <= 32, `Tag too long: ${tag}`);
     assert.match(tag, /^[a-z0-9]+(?:-[a-z0-9]+)*$/, `Invalid tag: ${tag}`);
   }
@@ -35,7 +37,7 @@ test('declares a valid market category and searchable tags', () => {
 
 test('declares the fade switch for the KEM settings page', async () => {
   const key = 'local-player.fade';
-  assert.deepEqual(manifest.kem.configuration?.[key], {
+  assert.deepEqual(configuration[key], {
     type: 'boolean',
     default: true,
     title: '淡入淡出',
@@ -47,13 +49,13 @@ test('declares the fade switch for the KEM settings page', async () => {
   )).join('\n');
   assert.match(code, /local-player\.fade/);
 
-  const playerPage = await readFile(new URL('../src/PlayerMain.svelte', import.meta.url), 'utf8');
+  const playerPage = await readFile(new URL('../src/client/features/library/PlayerMain.svelte', import.meta.url), 'utf8');
   assert.doesNotMatch(playerPage, /playback-settings-title|fade-label|setFadeEnabled/);
 });
 
 test('declares the import autoplay switch for the KEM settings page', async () => {
   const key = 'local-player.autoPlayOnImport';
-  assert.deepEqual(manifest.kem.configuration?.[key], {
+  assert.deepEqual(configuration[key], {
     type: 'boolean',
     default: false,
     title: '导入后自动播放',
@@ -68,9 +70,9 @@ test('declares the import autoplay switch for the KEM settings page', async () =
 
 test('reads the effective fade setting from the plugin Host snapshot', async () => {
   const { get } = await import('svelte/store');
-  const { readFadeEnabled } = await import('../src/sdk/settings.ts');
-  const { PlayerService } = await import('../src/core/player-service.ts');
-  const { createPlayerStore } = await import('../src/player-store.ts');
+  const { readFadeEnabled } = await import('../src/client/utils/settings.ts');
+  const { PlayerService } = await import('../src/client/core/player-service.ts');
+  const { createPlayerStore } = await import('../src/client/state/player-store.ts');
   const service = new PlayerService();
   const player = createPlayerStore(service);
   const key = 'local-player.fade';
@@ -106,9 +108,9 @@ test('bundles segmented control styles for the offline renderer', async () => {
 });
 
 test('keeps current track highlighting reactive in both library views', async () => {
-  const playerPage = await readFile(new URL('../src/PlayerMain.svelte', import.meta.url), 'utf8');
-  const libraryView = await readFile(new URL('../src/LibraryView.svelte', import.meta.url), 'utf8');
-  const albumsPage = await readFile(new URL('../src/AlbumsView.svelte', import.meta.url), 'utf8');
+  const playerPage = await readFile(new URL('../src/client/features/library/PlayerMain.svelte', import.meta.url), 'utf8');
+  const libraryView = await readFile(new URL('../src/client/features/library/LibraryView.svelte', import.meta.url), 'utf8');
+  const albumsPage = await readFile(new URL('../src/client/features/library/AlbumsView.svelte', import.meta.url), 'utf8');
 
   // The library table lives in its own component; the page only wires props.
   assert.ok(playerPage.includes('<LibraryView'));
@@ -133,7 +135,7 @@ test('keeps current track highlighting reactive in both library views', async ()
 });
 
 test('the page hands search to the extracted components', async () => {
-  const playerPage = await readFile(new URL('../src/PlayerMain.svelte', import.meta.url), 'utf8');
+  const playerPage = await readFile(new URL('../src/client/features/library/PlayerMain.svelte', import.meta.url), 'utf8');
 
   assert.ok(playerPage.includes("import LibrarySearch from './LibrarySearch.svelte'"));
   assert.match(playerPage, /<LibrarySearch[\s\S]*?onValueChange=/);
@@ -141,8 +143,8 @@ test('the page hands search to the extracted components', async () => {
 });
 
 test('the footer exposes the play queue through a Popover', async () => {
-  const footer = await readFile(new URL('../src/PlayerFooter.svelte', import.meta.url), 'utf8');
-  const popover = await readFile(new URL('../src/PlaylistPopover.svelte', import.meta.url), 'utf8');
+  const footer = await readFile(new URL('../src/client/features/player/PlayerFooter.svelte', import.meta.url), 'utf8');
+  const popover = await readFile(new URL('../src/client/features/player/PlaylistPopover.svelte', import.meta.url), 'utf8');
 
   assert.ok(footer.includes('<div class="extras">'));
   assert.ok(footer.includes('<PlaylistPopover />'));
@@ -157,11 +159,11 @@ test('the footer exposes the play queue through a Popover', async () => {
 });
 
 test('bundles the unified style entry with Tailwind, Skeleton, and the rem theme', async () => {
-  const client = await readFile(new URL('../src/client.ts', import.meta.url), 'utf8');
-  const indexCss = await readFile(new URL('../src/index.css', import.meta.url), 'utf8');
-  const tailwindCss = await readFile(new URL('../src/tailwind.css', import.meta.url), 'utf8');
+  const client = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
+  const indexCss = await readFile(new URL('../src/client/assets/index.css', import.meta.url), 'utf8');
+  const tailwindCss = await readFile(new URL('../src/client/assets/tailwind.css', import.meta.url), 'utf8');
 
-  assert.ok(client.includes("from './index.css?inline'"));
+  assert.ok(client.includes("from './client/assets/index.css?inline'"));
   assert.ok(indexCss.includes('@import "./tailwind.css"'));
   assert.ok(indexCss.includes('@import "./themes/rem.css"'));
   assert.ok(indexCss.includes("@import '@skeletonlabs/skeleton'"));
@@ -193,10 +195,10 @@ async function listClientFiles(dir) {
 }
 
 test('ships a native ESM entry and a reachable chunk under the client publish root', async () => {
-  assert.equal(manifest.kem.client.root, './dist');
-  assert.equal(manifest.kem.client.entry, './client.js');
-  assert.equal(manifest.kem.host, './host.mjs');
-  assert.deepEqual(manifest.files, ['dist/', 'host.mjs', 'host-dist/']);
+  assert.equal(manifest.client.root, './dist');
+  assert.equal(manifest.client.entry, './client.js');
+  assert.equal(manifest.host, './host.mjs');
+  assert.deepEqual(pkg.files, ['dist/', 'host.mjs', 'host-dist/', 'manifest.json', 'config.json']);
 
   const files = new Set(await listClientFiles(root));
   const visited = new Set();

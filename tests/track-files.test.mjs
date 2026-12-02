@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createTrackFiles } from '../src/services/track-files.ts';
+import { createTrackFiles } from '../src/client/services/track-files.ts';
 
 function track(id, path) {
   const file = new File(['bytes'], `${id}.mp3`, { type: 'audio/mpeg' });

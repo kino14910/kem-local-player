@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { WebAudioEngine } from '../src/audio/engine.ts';
+import { WebAudioEngine } from '../src/client/core/audio/engine.ts';
 
 class FakeParam {
   value = 0;

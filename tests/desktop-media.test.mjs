@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createDesktopMediaSession } from '../src/services/desktop-media.ts';
+import { createDesktopMediaSession } from '../src/client/services/desktop-media.ts';
 
 function fakePlayer(initial = { state: 'paused', track: null }) {
   const listeners = new Set();

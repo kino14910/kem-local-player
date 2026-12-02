@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createService, hydrate, makeTrack } from './player-fixture.mjs';
-import { createPlayerApi } from '../src/services/player-api.ts';
-import { createLyricsService } from '../src/services/lyrics-service.ts';
-import { ServiceError } from '../src/services/errors.ts';
+import { createPlayerApi } from '../src/client/services/player-api.ts';
+import { createLyricsService } from '../src/client/services/lyrics-service.ts';
+import { ServiceError } from '../src/client/services/errors.ts';
 
 function lrc(text, at = 0) {
   return { version: 1, timed: true, offsetSeconds: 0, lines: [{ at, text }] };

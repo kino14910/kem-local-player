@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
 import { registerLibrarySync } from '../host/library-sync.ts';
-import { createLibrarySync } from '../src/services/library-sync.ts';
+import { createLibrarySync } from '../src/client/services/library-sync.ts';
 import {
   LIBRARY_SYNC_BATCH_PATHS,
   LIBRARY_SYNC_KEY,
@@ -14,10 +14,10 @@ import {
 } from '../src/shared/library-sync.ts';
 
 test('the manifest hides the sync command while allowing client writes', async () => {
-  const manifest = JSON.parse(
-    await readFile(new URL('../package.json', import.meta.url), 'utf8'),
+  const configuration = JSON.parse(
+    await readFile(new URL('../config.json', import.meta.url), 'utf8'),
   );
-  assert.deepEqual(manifest.kem.configuration[LIBRARY_SYNC_KEY], {
+  assert.deepEqual(configuration[LIBRARY_SYNC_KEY], {
     type: 'string',
     default: '',
     clientControlled: true,

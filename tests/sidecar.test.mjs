@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { findSidecar, indexSidecars } from '../src/core/sidecar.ts';
+import { findSidecar, indexSidecars } from '../src/client/core/sidecar.ts';
 
 function file(path) {
   const name = path.slice(path.lastIndexOf('/') + 1);

@@ -4,8 +4,8 @@ import {
   MAX_LYRICS_LINES,
   MAX_WORDS_PER_LINE,
   normalizeLyricsDocument,
-} from '../src/services/lyrics-document.ts';
-import { LyricsDocumentError } from '../src/services/errors.ts';
+} from '../src/client/services/lyrics-document.ts';
+import { LyricsDocumentError } from '../src/client/services/errors.ts';
 
 function doc(overrides = {}) {
   return {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createService, hydrate, makeTrack } from './player-fixture.mjs';
-import { createPlayerApi } from '../src/services/player-api.ts';
-import { createLibrarySourceApi, MAX_READ_BYTES } from '../src/services/library-source-api.ts';
+import { createPlayerApi } from '../src/client/services/player-api.ts';
+import { createLibrarySourceApi, MAX_READ_BYTES } from '../src/client/services/library-source-api.ts';
 
 const AUDIO = 'audio-bytes-0123456789';
 const LRC = '[00:01.00]sidecar line';

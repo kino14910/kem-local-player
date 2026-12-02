@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { get } from 'svelte/store';
 import { id3Frame, syltFrame, synchsafe } from './sylt-fixture.mjs';
-import { PlayerService } from '../src/core/player-service.ts';
-import { createPlayerStore } from '../src/player-store.ts';
+import { PlayerService } from '../src/client/core/player-service.ts';
+import { createPlayerStore } from '../src/client/state/player-store.ts';
 
 const encode = new TextEncoder();
 const frontPng = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1]);

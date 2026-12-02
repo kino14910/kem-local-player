@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PlayerService } from '../src/core/player-service.ts';
+import { PlayerService } from '../src/client/core/player-service.ts';
 import {
   autoPlayOnImportSettingKey,
   readAutoPlayOnImport,
-} from '../src/sdk/settings.ts';
+} from '../src/client/utils/settings.ts';
 
 function fakeEngine() {
   const listeners = new Set();
@@ -302,7 +302,7 @@ test('concurrent folder imports keep both directories and start playback at most
 
 test('the host setting reaches the shared player store and only commits on change', async () => {
   const { get } = await import('svelte/store');
-  const { createPlayerStore } = await import('../src/player-store.ts');
+  const { createPlayerStore } = await import('../src/client/state/player-store.ts');
   const service = new PlayerService();
   const player = createPlayerStore(service);
   const key = autoPlayOnImportSettingKey;

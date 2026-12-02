@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import manifest from '../package.json' with { type: 'json' };
+import configuration from '../config.json' with { type: 'json' };
 import { registerPlayerShortcuts, playerShortcutDeclarations } from '../host/shortcuts.ts';
-import { createShortcutSignal } from '../src/services/shortcut-signal.ts';
-import { readShortcutSignal } from '../src/sdk/settings.ts';
+import { createShortcutSignal } from '../src/client/services/shortcut-signal.ts';
+import { readShortcutSignal } from '../src/client/utils/settings.ts';
 import {
   formatPlayerShortcutSignal,
   parsePlayerShortcutSignal,
@@ -77,7 +77,7 @@ test('round-trips the shortcut signal with a bounded history', () => {
 });
 
 test('declares the hidden signal as a client-controlled string setting', () => {
-  assert.deepEqual(manifest.kem.configuration[SHORTCUT_SIGNAL_KEY], {
+  assert.deepEqual(configuration[SHORTCUT_SIGNAL_KEY], {
     type: 'string',
     default: '',
     clientControlled: true,

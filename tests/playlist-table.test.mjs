@@ -10,7 +10,7 @@ import {
   formatDuration,
   moveColumnId,
   selectionHiddenColumns,
-} from '../src/playlist-table.ts';
+} from '../src/client/features/library/playlist-table.ts';
 
 const track = (overrides = {}) => ({
   id: 'track-1',

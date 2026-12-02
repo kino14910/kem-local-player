@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PlayerService } from '../src/core/player-service.ts';
-import { createPlayerApi } from '../src/services/player-api.ts';
+import { PlayerService } from '../src/client/core/player-service.ts';
+import { createPlayerApi } from '../src/client/services/player-api.ts';
 
 function fakeEngine() {
   const listeners = new Set();

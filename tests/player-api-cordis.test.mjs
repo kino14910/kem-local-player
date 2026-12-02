@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
-import { createPlayerApi, registerPlayerApi } from '../src/services/player-api.ts';
+import { createPlayerApi, registerPlayerApi } from '../src/client/services/player-api.ts';
 import { createService, hydrate, makeTrack } from './player-fixture.mjs';
 import exampleConsumer from '../examples/player-consumer/client.ts';
 

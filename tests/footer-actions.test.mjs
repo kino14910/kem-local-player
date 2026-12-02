@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
-import { createFooterActions } from '../src/services/footer-actions.ts';
-import { registerService } from '../src/services/register-service.ts';
+import { createFooterActions } from '../src/client/services/footer-actions.ts';
+import { registerService } from '../src/client/services/register-service.ts';
 
 const icon = () => {};
 

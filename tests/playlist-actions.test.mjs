@@ -4,7 +4,7 @@ import {
   rangeIds,
   resolveContextTargets,
   selectionRecord,
-} from '../src/playlist-actions.ts';
+} from '../src/client/features/library/playlist-actions.ts';
 
 test('a right-click targets its own row and multi-select mode shows no menu', () => {
   assert.deepEqual(

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupAlbums } from '../src/albums.ts';
+import { groupAlbums } from '../src/client/features/library/albums.ts';
 
 function track(title, album, options = {}) {
   return {

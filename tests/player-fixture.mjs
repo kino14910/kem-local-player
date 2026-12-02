@@ -1,5 +1,5 @@
 /** Shared fixtures for Player API tests. */
-import { PlayerService } from '../src/core/player-service.ts';
+import { PlayerService } from '../src/client/core/player-service.ts';
 
 export function fakeEngine() {
   const listeners = new Set();

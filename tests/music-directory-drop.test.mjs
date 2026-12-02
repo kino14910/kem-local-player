@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { collectDroppedFolders } from '../src/music-directory-drop.ts';
+import { collectDroppedFolders } from '../src/client/features/music-directories/music-directory-drop.ts';
 import { createService } from './player-fixture.mjs';
 
 function fileEntry(name, { content = 'audio', lastModified = 1_700_000_000_000, error } = {}) {
